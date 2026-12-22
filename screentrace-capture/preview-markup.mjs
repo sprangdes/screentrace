@@ -519,7 +519,7 @@ export function convertControls(source) {
       if (t.selfClosing && !['input', 'img'].includes(tag))
         text = text.replace(
           /\/\s*>$/,
-          `>${name === 'button' ? escape(a.value ?? '') : name === 'option' ? escape(a.label ?? a.value ?? '') : ''}</${tag}>`,
+          `>${name === 'button' ? escape(a.value ?? '') : name === 'option' ? escape(a.label ?? a.value ?? '').replaceAll('&#36;', '$') : ''}</${tag}>`,
         );
       return text;
     })

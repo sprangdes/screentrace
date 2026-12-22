@@ -174,13 +174,22 @@ export interface OutcomeChoice {
 }
 /** Buttons for the results a simulated request did not take. */
 export function outcomeButtons(outcomes: OutcomeChoice[]): HTMLElement[] {
-  return outcomes.slice(0, 8).map((outcome) => {
+  const shown = 6;
+  const buttons = outcomes.map((outcome) => {
     const button = element('button', `改看：${outcome.label}`, 'link-row inline');
     button.type = 'button';
     button.dataset.outcome = 'page';
     button.onclick = outcome.run;
     return button;
   });
+  if (buttons.length <= shown + 1) return buttons;
+  // A request with many checks: the rest stay one click away instead of filling the bar.
+  const more = element('details', undefined, 'outcome-more');
+  more.append(
+    element('summary', `其他 ${buttons.length - shown} 種結果`),
+    ...buttons.splice(shown),
+  );
+  return [...buttons, more];
 }
 /** Whether a written request check holds for the submitted values; undefined when not known. */
 function requestHolds(when: string | undefined, form: HTMLFormElement | null, node: Element) {

@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
 final class SpringPageOutcomes {
   private static final ObjectMapper JSON = new ObjectMapper();
   static final String OUTCOMES = "pageOutcomes";
-  private static final int MAX_OUTCOMES = 16, MAX_TEXT = 400;
+  private static final int MAX_OUTCOMES = 40, MAX_TEXT = 400;
   private static final Set<String> CARRIERS =
       Set.of("addAttribute", "addFlashAttribute", "addObject");
   private static final Pattern NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
@@ -79,6 +79,7 @@ final class SpringPageOutcomes {
         var method = thrown.handler(node);
         if (method != null) reader.known.put(node.id(), reader.outcomes(node, method));
       }
+    reader.uncaught(graph);
     for (var node : graph.nodes())
       if (node.type() == NodeType.HANDLER && node.attributes().containsKey("processor"))
         reader.known.put(node.id(), reader.processor(node));
@@ -125,6 +126,80 @@ final class SpringPageOutcomes {
         graph.schemaVersion(),
         graph.behaviors(),
         graph.validationRules());
+  }
+
+  /**
+   * A business exception a handler does not catch is answered by the application's
+   * {@code @ExceptionHandler}: that handler's pages, saying the thrown message.
+   */
+  private void uncaught(ApplicationGraph graph) {
+    for (var advice : graph.nodes()) {
+      if (advice.type() != NodeType.HANDLER || !advice.attributes().containsKey("exceptionMapping"))
+        continue;
+      var method = thrown.handler(advice);
+      if (method == null || method.getParameters().isEmpty()) continue;
+      Set<String> types = new TreeSet<>();
+      method
+          .getAnnotationByName("ExceptionHandler")
+          .ifPresent(
+              a ->
+                  a.findAll(ClassExpr.class)
+                      .forEach(c -> types.add(c.getTypeAsString().replaceFirst("^.*\\.", ""))));
+      String key = null;
+      for (var call : method.findAll(MethodCallExpr.class))
+        if (CARRIERS.contains(call.getNameAsString())
+            && call.getArguments().size() == 2
+            && call.getArgument(0).isStringLiteralExpr()
+            && method.getParameters().stream()
+                .anyMatch(
+                    p ->
+                        types.contains(p.getTypeAsString())
+                            && call.getArgument(1)
+                                .toString()
+                                .equals(p.getNameAsString() + ".getMessage()")))
+          key = call.getArgument(0).asStringLiteralExpr().asString();
+      if (key == null || !NAME.matcher(key).matches()) continue;
+      for (var handler : graph.nodes()) {
+        if (handler.type() != NodeType.HANDLER
+            || handler.id().equals(advice.id())
+            || handler.attributes().containsKey("exceptionMapping")) continue;
+        var source = thrown.handler(handler);
+        if (source == null || !thrown.answers(method, source)) continue;
+        var to = errorPages(advice, handler);
+        if (to.isEmpty()) continue;
+        List<Entry> entries = new ArrayList<>(known.getOrDefault(handler.id(), List.of()));
+        for (String message : thrown.uncaught(source, types))
+          entries.add(entry(key, message, "發生 " + String.join("、", types), null, false, to));
+        known.put(handler.id(), entries);
+      }
+    }
+  }
+
+  /** The advice's pages for this handler's paths, when it chooses them by the path's prefix. */
+  private List<String> errorPages(GraphNode advice, GraphNode handler) {
+    Set<String> paths = new TreeSet<>();
+    for (var edges : outgoing.values())
+      for (var edge : edges)
+        if (edge.type() == EdgeType.HANDLED_BY && edge.to().equals(handler.id()))
+          paths.add(nodes.get(edge.from()).attributes().getOrDefault("path", ""));
+    Set<String> result = new TreeSet<>();
+    for (var edge : outgoing.getOrDefault(advice.id(), List.of())) {
+      if (edge.type() != EdgeType.RENDERS) continue;
+      boolean possible = true;
+      for (var proof : edge.evidence())
+        if (proof.parser().equals("SpringRequestCondition"))
+          try {
+            var data = JSON.readTree(proof.detail());
+            String prefix = data.path("servletPrefix").asText("");
+            boolean negated = data.path("negated").asText("").equals("true");
+            if (!prefix.isEmpty() && !paths.isEmpty())
+              possible = paths.stream().anyMatch(p -> p.startsWith(prefix) != negated);
+          } catch (IOException unreadable) {
+            // An unreadable condition decides nothing.
+          }
+      if (possible) result.add(edge.to());
+    }
+    return List.copyOf(result);
   }
 
   private List<Entry> outcomes(GraphNode handler, MethodDeclaration method) {

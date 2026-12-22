@@ -14,7 +14,7 @@ import java.util.*;
  * implementations. A call that cannot be resolved adds nothing; texts are never made up.
  */
 final class SpringThrownMessages {
-  private static final int MAX_DEPTH = 5, MAX_MESSAGES = 10;
+  private static final int MAX_DEPTH = 5, MAX_MESSAGES = 30;
   private final Map<String, List<TypeDeclaration<?>>> types = new TreeMap<>();
   private final Map<String, List<ClassOrInterfaceDeclaration>> implementations = new TreeMap<>();
   private final Map<TypeDeclaration<?>, String> files = new IdentityHashMap<>();
@@ -84,6 +84,53 @@ final class SpringThrownMessages {
     return List.copyOf(result).subList(0, Math.min(result.size(), MAX_MESSAGES));
   }
 
+  /** Whether an exception handler covers this one: controller advice, or a class it extends. */
+  boolean answers(MethodDeclaration advice, MethodDeclaration handler) {
+    var from = advice.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null);
+    var type = handler.findAncestor(ClassOrInterfaceDeclaration.class).orElse(null);
+    if (from == null || type == null) return false;
+    if (from.getAnnotationByName("ControllerAdvice").isPresent()) return true;
+    for (int i = 0; type != null && i < 6; i++) {
+      if (type == from) return true;
+      var parent =
+          type.getExtendedTypes().isEmpty()
+              ? List.<TypeDeclaration<?>>of()
+              : types.getOrDefault(type.getExtendedTypes(0).getNameAsString(), List.of());
+      type =
+          parent.size() == 1 && parent.get(0) instanceof ClassOrInterfaceDeclaration c ? c : null;
+    }
+    return false;
+  }
+
+  /** Messages thrown while the handler runs that no `catch` of its own takes. */
+  List<String> uncaught(MethodDeclaration handler, Set<String> thrownTypes) {
+    Set<String> all = new LinkedHashSet<>();
+    if (handler.getBody().isEmpty()) return List.of();
+    Set<Node> guarded = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (var attempt : handler.findAll(TryStmt.class))
+      if (attempt.getCatchClauses().stream()
+          .anyMatch(
+              c -> {
+                var type = c.getParameter().getType();
+                Set<String> caught = new TreeSet<>();
+                if (type.isUnionType())
+                  type.asUnionType().getElements().forEach(t -> caught.add(simple(t.asString())));
+                else caught.add(simple(type.asString()));
+                return thrownTypes.stream().anyMatch(t -> catches(caught, t));
+              })) guarded.add(attempt.getTryBlock());
+    for (var statement : handler.getBody().get().findAll(Statement.class)) {
+      // Only the outermost simple statements, so each call is read once and in its own place.
+      if (statement.isBlockStmt()
+          || !(statement.isExpressionStmt() || statement.isReturnStmt() || statement.isThrowStmt()))
+        continue;
+      boolean own = false;
+      for (Node at = statement; at != null && at != handler; at = at.getParentNode().orElse(null))
+        own |= guarded.contains(at);
+      if (!own) collect(statement, handler, thrownTypes, all, new HashSet<>(), 0);
+    }
+    return List.copyOf(all).subList(0, Math.min(all.size(), MAX_MESSAGES));
+  }
+
   private void collect(
       Node body,
       CallableDeclaration<?> method,
@@ -103,10 +150,27 @@ final class SpringThrownMessages {
             if (text != null && !text.isBlank()) result.add(text);
           } else if (node instanceof MethodCallExpr call) {
             var target = resolve(call, method);
+            String passed = target == null ? null : rethrown(target, call, caught);
+            if (passed != null) result.add(passed);
             if (target != null && target.getBody().isPresent())
               collect(target.getBody().get(), target, caught, result, seen, depth + 1);
           }
         });
+  }
+
+  /** `fail("…")`: a helper that throws the text it is given says that text at each of its calls. */
+  private String rethrown(MethodDeclaration target, MethodCallExpr call, Set<String> caught) {
+    for (var statement : target.findAll(ThrowStmt.class))
+      if (statement.getExpression() instanceof ObjectCreationExpr creation
+          && catches(caught, creation.getType().getNameAsString())
+          && !creation.getArguments().isEmpty()
+          && creation.getArgument(0).isNameExpr())
+        for (int i = 0; i < target.getParameters().size() && i < call.getArguments().size(); i++)
+          if (target.getParameter(i).getNameAsString().equals(creation.getArgument(0).toString())) {
+            String text = literal(call.getArgument(i));
+            if (text != null && !text.isBlank()) return text;
+          }
+    return null;
   }
 
   private boolean catches(Set<String> caught, String thrown) {

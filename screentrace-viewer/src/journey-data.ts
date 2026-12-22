@@ -131,7 +131,10 @@ export function restoreInputs(doc: Document, snapshot: Snapshot) {
 }
 
 /** Mirrors the capture's sample text for `${model.property}` so it can be replaced in place. */
-function sample(value: string): string {
+function sample(expression: string): string {
+  const value = expression.replace(/^(?:session|request|application|page)Scope\./, '');
+  if (/(?:^|\.)(?:page|pageNo|pageCount|totalPages|count|size)$/.test(value)) return '1';
+  if (/\.\w*(?:At|Date|_at|_date)$/.test(value) && !/birthDate$/.test(value)) return '2026/01/01';
   if (/(^|[._])(premium|amount|total|price|fee)$/i.test(value)) return '1,000';
   if (/\.id$/.test(value)) return '1';
   if (/\.(firstName|givenName)$/.test(value)) return 'Alex';
@@ -142,6 +145,13 @@ function sample(value: string): string {
   if (/\.(birthDate|date)$/.test(value)) return '2020-05-12';
   if (/\.(description|message|note)$/.test(value)) return 'Routine check-up';
   if (/\.(name|title)$/.test(value)) return /owner/.test(value) ? 'Alex Johnson' : 'Buddy';
+  // A record's value is named by its own property, not by the record: `p.owner_name` → `OwnerName`.
+  // No spaces: the same text can be part of an id.
+  const path = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/.test(value) ? value.split('.') : null;
+  if (path) {
+    if (path.length > 2 && ['label', 'name', 'code', 'value'].includes(path.at(-1)!)) path.pop();
+    return path.at(-1)!.replace(/(?:^|_+)([A-Za-z])/g, (_, c) => c.toUpperCase());
+  }
   return value.split(/[.[' ]/)[0].replace(/^./, (c) => c.toUpperCase()) || 'Sample value';
 }
 

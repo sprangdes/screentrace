@@ -177,6 +177,59 @@ before(async () => {
       }
     }`,
   );
+  java(
+    'BookService',
+    `import org.springframework.stereotype.Service;
+    @Service public class BookService {
+      public void retire(String code) {
+        if (code == null) refuse("The book code is missing.");
+        if (code.length() < 3) refuse("The book code is too short.");
+        if (code.startsWith("A")) refuse("Archive books stay.");
+        if (code.startsWith("B")) refuse("Borrowed books stay.");
+        if (code.startsWith("C")) refuse("Counted books stay.");
+        if (code.startsWith("D")) refuse("Donated books stay.");
+        if (code.startsWith("E")) refuse("Exhibited books stay.");
+        if (code.startsWith("F")) refuse("Fragile books stay.");
+      }
+      private void refuse(String reason) { throw new RuleException(reason); }
+    }`,
+  );
+  java(
+    'BookController',
+    `import java.util.*;
+    import org.springframework.beans.factory.annotation.Autowired;
+    import org.springframework.stereotype.Controller;
+    import org.springframework.ui.Model;
+    import org.springframework.web.bind.annotation.*;
+    import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+    @Controller public class BookController {
+      @Autowired private BookService bookService;
+      @RequestMapping(value = "/staff/books", method = RequestMethod.GET)
+      public String books(@RequestParam(value = "title", required = false) String title, Model m) {
+        m.addAttribute("title", title); m.addAttribute("books", new ArrayList<Object>()); return "books";
+      }
+      @RequestMapping(value = "/staff/books/retire", method = RequestMethod.POST)
+      public String retire(@RequestParam("code") String code, RedirectAttributes flash) {
+        bookService.retire(code);
+        flash.addFlashAttribute("notice", "Book retired.");
+        return "redirect:/";
+      }
+    }`,
+  );
+  java(
+    'ProblemAdvice',
+    `import org.springframework.ui.Model;
+    import org.springframework.web.bind.annotation.*;
+    import org.springframework.web.servlet.ModelAndView;
+    @ControllerAdvice public class ProblemAdvice {
+      @ExceptionHandler(RuleException.class)
+      public ModelAndView refused(RuleException e) {
+        ModelAndView view = new ModelAndView("problem");
+        view.addObject("reason", e.getMessage());
+        return view;
+      }
+    }`,
+  );
   file('src/main/webapp/js/jquery.min.js', '/* jQuery v1.12.4 */');
   file(
     'src/main/webapp/js/home.js',
@@ -251,6 +304,14 @@ before(async () => {
       <td><button type="button" onclick="renameShelf('@{s.id}')">rename</button> <button type="button">@{s.open ? 'close' : 'open'}</button></td></tr></c:forEach>
     </tbody></table>`,
     'shelves',
+  );
+  page('problem', `<p id="reason"><c:out value="@{reason}"/></p>`);
+  page(
+    'books',
+    `<form method="get" action="<c:url value='/staff/books'/>"><input id="title" name="title" value="<c:out value='@{title}'/>"><button>find</button></form>
+    <table><tbody><c:forEach items="@{books}" var="b"><tr id="book-@{b.shelf_code}"><td class="shelf"><c:out value="@{b.shelf_code}"/></td>
+      <td class="keeper">@{empty b.keeper_name ? 'nobody' : b.keeper_name}</td></tr></c:forEach></tbody></table>
+    <form method="post" action="<c:url value='/staff/books/retire'/>"><input name="code"><button>retire book</button></form>`,
   );
   mkdirSync(path.join(root, '.screentrace'), { recursive: true });
   const output = path.join(root, 'out');
@@ -413,6 +474,27 @@ test('a call shows the message its response carries, and the one it fails with',
   // Rows whose action depends on their own data show both sides.
   await app.getByRole('button', { name: 'close', exact: true }).waitFor();
   await app.getByRole('button', { name: 'open', exact: true }).waitFor();
+});
+
+test('a list opens unsearched and names its sample values by property', async () => {
+  const { app } = await open('books');
+  assert.equal(await app.locator('#title').inputValue(), '');
+  assert.equal(await app.locator('.shelf').first().innerText(), 'ShelfCode');
+  assert.equal(await app.locator('.keeper').first().innerText(), 'KeeperName');
+  assert.equal(await app.locator('#book-ShelfCode').count(), 1);
+});
+
+test('a rule broken deep in a service reaches the shared error page', async () => {
+  const { app, at, status } = await open('books');
+  await press(app, 'retire book');
+  await at('home');
+  assert.equal(await app.locator('.notice').innerText(), 'Book retired.');
+  // Eight refusals: some wait behind a summary, all can be chosen.
+  assert.ok((await status.locator('.outcome-more [data-outcome]').count()) > 1);
+  await status.locator('.outcome-more summary').click();
+  await status.locator('[data-outcome]', { hasText: 'Fragile books stay.' }).click();
+  await at('problem');
+  assert.equal(await app.locator('#reason').innerText(), 'Fragile books stay.');
 });
 
 test('the report never runs target scripts', async () => {

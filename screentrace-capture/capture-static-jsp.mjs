@@ -600,9 +600,22 @@ async function expandTiles(source, context, currentFile, stack, depth) {
   });
 }
 function placeholder(expression) {
-  const value = expression.trim();
+  const value = expression.trim().replace(/^(?:session|request|application|page)Scope\./, '');
   const escaped = value.match(/^fn:escapeXml\((.+)\)$/);
   if (escaped) return placeholder(escaped[1]);
+  // `empty x ? … : x.name`: a filled record shows its own value.
+  const filled = value.match(/^(?:not\s+|!\s*)?empty\s+[\w.]+\s*\?([^?]*):([^?]*)$/);
+  if (filled) {
+    const side = filled[/^(?:not\s|!)/.test(value) ? 1 : 2].trim();
+    return /^(['"]).*\1$/.test(side) ? side.slice(1, -1) : placeholder(side);
+  }
+  // Mirrored by `sample` in the viewer's journey-data.ts.
+  if (
+    /^fn:length\(/.test(value) ||
+    /(?:^|\.)(?:page|pageNo|pageCount|totalPages|count|size)$/.test(value)
+  )
+    return '1';
+  if (/\.\w*(?:At|Date|_at|_date)$/.test(value) && !/birthDate$/.test(value)) return '2026/01/01';
   if (/(^|[._])(premium|amount|total|price|fee)$/i.test(value)) return '1,000';
   if (value.includes('pageContext')) return '';
   if (/\.id$/.test(value)) return '1';
@@ -616,6 +629,13 @@ function placeholder(expression) {
   if (/\.type\.name$/.test(value)) return 'Dog';
   if (/\.(name|title)$/.test(value)) return /owner/.test(value) ? 'Alex Johnson' : 'Buddy';
   if (/errorMessage/.test(value)) return 'Validation message';
+  // A record's value is named by its own property, not by the record: `p.owner_name` → `OwnerName`.
+  // No spaces: the same text can be part of an id.
+  const path = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/.test(value) ? value.split('.') : null;
+  if (path) {
+    if (path.length > 2 && ['label', 'name', 'code', 'value'].includes(path.at(-1))) path.pop();
+    return path.at(-1).replace(/(?:^|_+)([A-Za-z])/g, (_, c) => c.toUpperCase());
+  }
   return value.split(/[.[' ]/)[0].replace(/^./, (c) => c.toUpperCase()) || 'Sample value';
 }
 function replaceExpressions(source, values = {}, facts = {}) {
@@ -795,6 +815,24 @@ function annotateLinkQueries(source) {
           query[name] = value;
       return Object.keys(query).length
         ? addMarkupAttributes(token.text, { 'data-st-query': JSON.stringify(query) })
+        : token.text;
+    })
+    .join('');
+}
+
+/** A search form opens empty: its text fields repeat the last search, which has not happened yet. */
+function blankSearchFields(source) {
+  let search = false;
+  return markupTokens(source)
+    .map((token) => {
+      if (token.name === 'form')
+        search =
+          !token.closing && (markupAttributes(token.text).method || 'get').toLowerCase() === 'get';
+      if (!search || token.name !== 'input' || token.closing) return token.text;
+      const { type = 'text', value } = markupAttributes(token.text);
+      return ['text', 'search', 'date', 'number', 'tel', 'email'].includes(type.toLowerCase()) &&
+        value?.includes('${')
+        ? replaceMarkupAttribute(token.text, 'value', '')
         : token.text;
     })
     .join('');
@@ -1352,7 +1390,7 @@ async function renderJsp(screen) {
     return '';
   });
   if (previewV2) {
-    source = stripJstlUrlDefinitions(annotateLinkQueries(source));
+    source = stripJstlUrlDefinitions(annotateLinkQueries(blankSearchFields(source)));
     const sampleGuards = new Set();
     source = annotateChoices(contrastRows(sampleFilteredRows(source, screen, sampleGuards)));
     source = convertControls(

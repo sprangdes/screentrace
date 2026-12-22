@@ -48,6 +48,12 @@ final class SpringRequestVariants {
    */
   private record Fact(String model, String property, boolean empty) {}
 
+  private static boolean rowVariable(String body, String name) {
+    return Pattern.compile("<c:forEach\\b[^>]*\\bvar\\s*=\\s*[\"']" + name + "[\"']")
+        .matcher(body)
+        .find();
+  }
+
   /** A test of a boolean model attribute: {@code ${creating ? …}}, {@code ${not creating}}. */
   private static Pattern flagTest(String name) {
     return Pattern.compile(
@@ -91,7 +97,8 @@ final class SpringRequestVariants {
       Matcher test = EMPTY_TEST.matcher(body);
       String model = null, property = null;
       while (test.find())
-        if (modes.contains(test.group(2))) {
+        // A row's own value is not a mode of the page.
+        if (modes.contains(test.group(2)) && !rowVariable(body, test.group(1))) {
           if (model != null && !(model.equals(test.group(1)) && property.equals(test.group(2)))) {
             model = null;
             break;
