@@ -620,6 +620,24 @@ export function analyze(request) {
       )
         return { selector: 'body', index: 0 };
       if (node?.type !== 'CallExpression') return null;
+      if (
+        node.callee.type === 'MemberExpression' &&
+        !node.callee.computed &&
+        node.callee.property.name === 'find' &&
+        typeof node.arguments[0]?.value === 'string'
+      ) {
+        const ref = domReference(node.callee.object, seen);
+        const join = (inner) =>
+          ref.selector
+            .split(',')
+            .flatMap((outer) =>
+              inner.split(',').map((part) => outer.trim() + ' ' + part.trim()),
+            )
+            .join(', ');
+        return ref?.library === 'jquery' && ref.selector !== 'this' && !/[[(]/.test(ref.selector)
+          ? { ...ref, selector: join(node.arguments[0].value) }
+          : null;
+      }
       const name = calleeName(node.callee),
         arg = node.arguments[0]?.value;
       const head = name?.split('.')[0];

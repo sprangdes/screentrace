@@ -69,7 +69,7 @@ const PURE_CALLS = {
   'Math.ceil': 'ceil',
 };
 const OPERATORS = new Set(['+', '-', '*', '/', '%', '==', '===', '!=', '!==', '<', '<=', '>', '>=']);
-const MAX_DEPTH = 8,
+const MAX_DEPTH = 14,
   MAX_NODES = 1500;
 
 const lit = (v) => ({ k: 'lit', v });
@@ -174,7 +174,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
       const q = expression(args[0], env, out);
       if (q.k === 'unknown') return null;
       const html = markup(q);
-      if (html) return { k: 'new', h: q };
+      // One created element, however many chained calls prepare it.
+      if (html) return held({ k: 'new', h: q }, 'new', out);
       return args[1]
         ? { k: 'step', s: selection(args[1], env, out) ?? { k: 'sel', q: lit('body') }, m: 'find', a: q }
         : { k: 'sel', q };
@@ -199,8 +200,9 @@ export function pagePlan(handler, { functions, global, code, params }) {
         return { k: 'step', s: base, m: method, ...(args[0] ? { a: expression(args[0], env, out) } : {}) };
       }
       // A chained action keeps its selection: $('#a').empty().append(…).
-      const at = operations;
-      if (chainAction(node, env, out)) return selection(node.callee.object, env, []) ?? null;
+      const at = operations,
+        base = chainAction(node, env, out);
+      if (base) return base;
       operations = at;
     }
     return null;
@@ -278,6 +280,9 @@ export function pagePlan(handler, { functions, global, code, params }) {
             if (styled) return { k: 'get', s: styled, p: 'css:' + property };
           }
           const name = dotted(node);
+          // A page opened as a window has its opener for as long as the report shows it.
+          if (/^(?:window\.)?opener(?:\.closed)?$/.test(name ?? '') && !find(env, 'opener'))
+            return lit(!name.endsWith('.closed'));
           if (name && /^(window|document|location|navigator|event|e)\b/.test(name) && !find(env, name.split('.')[0]))
             return unknown(node, env);
         }
@@ -749,7 +754,7 @@ export function pagePlan(handler, { functions, global, code, params }) {
     return true;
   }
 
-  /** jQuery and DOM methods that change the page. Returns false for a method not in the list. */
+  /** jQuery and DOM methods that change the page: the selection acted on, false for other methods. */
   function chainAction(node, env, out) {
     const method = node.callee.property?.name,
       args = node.arguments;
@@ -774,7 +779,7 @@ export function pagePlan(handler, { functions, global, code, params }) {
       return false;
     }
     const value = (i) => expression(args[i], env, out);
-    const push = (step) => (out.push(op(step)), true);
+    const push = (step) => (out.push(op(step)), base);
     switch (method) {
       case 'val':
       case 'text':
@@ -798,7 +803,7 @@ export function pagePlan(handler, { functions, global, code, params }) {
       case 'reset':
         return push({ do: method, s: base });
       case 'blur':
-        return true;
+        return base;
       case 'attr':
       case 'prop':
       case 'css':
@@ -808,7 +813,7 @@ export function pagePlan(handler, { functions, global, code, params }) {
           for (const p of args[0].properties)
             if (p.type === 'Property' && !p.computed)
               push({ do: 'set', s: base, p: kind + ':' + (p.key.name ?? p.key.value), v: expression(p.value, env, out) });
-          return true;
+          return base;
         }
         return args.length === 2 && typeof args[0]?.value === 'string'
           ? push({ do: 'set', s: base, p: kind + ':' + args[0].value, v: value(1) })
@@ -856,7 +861,7 @@ export function pagePlan(handler, { functions, global, code, params }) {
         if (action && !['open', 'close', 'show', 'hide'].includes(action)) return false;
         const title = property(args[0], 'title'),
           auto = property(args[0], 'autoOpen');
-        if (auto?.value === false) return true;
+        if (auto?.value === false) return base;
         return push({
           do: 'dialog',
           s: base,
@@ -872,7 +877,7 @@ export function pagePlan(handler, { functions, global, code, params }) {
         return push({ do: 'load', s: base, u, ok: body ? body.body : [] });
       }
       default:
-        return true;
+        return base;
     }
   }
 

@@ -49,6 +49,7 @@ public final class SpringMvcAnalyzer {
     State state = new State(inventory.root(), inventory.javaFiles());
     state.rootDispatcher = SpringRequestConditions.rootDispatcher(inventory);
     ParsedJavaUnits units = new ParsedJavaUnits(inventory.root());
+    var thrown = new SpringThrownMessages(inventory, units);
     for (String message : inventory.diagnostics())
       state.diagnostics.add(
           new Diagnostic(
@@ -122,6 +123,7 @@ public final class SpringMvcAnalyzer {
     completed = SpringControllerFlow.project(completed);
     completed = SpringDataSimulation.enrich(completed, inventory, units);
     completed = SpringDtoSimulation.enrich(completed, inventory, units);
+    completed = SpringResponses.enrich(completed, thrown);
     // The application's own access rule decides who sees which screen (ADR 0188).
     var roles = SpringSessionRoles.rule(inventory, units);
     return io.screentrace.core.GraphIntegrityValidator.requireAnalysis(

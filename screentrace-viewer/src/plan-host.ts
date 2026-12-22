@@ -67,6 +67,25 @@ function responses(payload: Payload, endpoint: string): ResponseOutcome[] | unde
   return undefined;
 }
 
+/** Shows request values the reply repeats, e.g. `{username}`, as the simulated request sent them. */
+function requested(value: unknown, endpoint: { attributes: Record<string, string> }, url: string) {
+  const names = (endpoint.attributes.path || '').split('/'),
+    parts = url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '').replace(/[?#].*$/, '').split('/');
+  const known = new Map<string, string>();
+  names.forEach((name, i) => {
+    const key = /^\{([^}:]+)/.exec(name)?.[1];
+    if (key && parts[i]) known.set(key, decodeURIComponent(parts[i].replace(/%(?![0-9a-f]{2})/gi, '%25')));
+  });
+  const fill = (v: unknown): unknown =>
+    typeof v === 'string'
+      ? v.replace(/\{(\w+)\}/g, (_all, key: string) => known.get(key) ?? '示例')
+      : Array.isArray(v)
+        ? v.map(fill)
+        : v && typeof v === 'object'
+          ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]))
+          : v;
+  return fill(value);
+}
 export function planRunner(around: PlanSurroundings) {
   const { payload, id, frame, viewer } = around,
     doc = frame.contentDocument!;
@@ -221,7 +240,8 @@ export function planRunner(around: PlanSurroundings) {
     request: (method, url) => {
       const endpoint = endpointFor(payload, method, url);
       calls.push(`呼叫 API：${method} ${endpoint?.attributes.path || url}`);
-      return endpoint && responses(payload, endpoint.id);
+      const replies = endpoint && responses(payload, endpoint.id);
+      return replies?.map((r) => ({ ...r, value: requested(r.value, endpoint!, url) }));
     },
     fragment: (url) => {
       const endpoint = endpointFor(payload, 'GET', url);
