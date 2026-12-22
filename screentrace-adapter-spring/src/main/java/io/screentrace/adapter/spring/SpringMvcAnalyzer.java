@@ -128,7 +128,7 @@ public final class SpringMvcAnalyzer {
     var roles = SpringSessionRoles.rule(inventory, units);
     return io.screentrace.core.GraphIntegrityValidator.requireAnalysis(
         SpringSessionRoles.personas(
-            SpringPageOutcomes.enrich(
+            SpringSecurityAccess.enrich(SpringPageOutcomes.enrich(
             JspStateVariants.enrich(
                 JspScreenFacts.enrich(
                     SpringSessionRoles.annotate(
@@ -140,7 +140,7 @@ public final class SpringMvcAnalyzer {
                 inventory,
                 units),
                 inventory,
-                thrown),
+                thrown), inventory, units),
             roles,
             inventory));
   }

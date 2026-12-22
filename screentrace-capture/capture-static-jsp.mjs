@@ -1125,6 +1125,7 @@ const HEAD_TAG = /<head(\s[^>]*)?>/i;
  * that state on the root element, so the screenshot and the default preview show the data state.
  */
 const pageStateCss = [
+  '[data-st-role-hidden]{display:none!important}',
   'html:not([data-st-show-state]) [data-st-state]{display:none!important}',
   ...['loading', 'error', 'empty'].map(
     (state) =>

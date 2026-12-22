@@ -130,6 +130,8 @@ final class JspScreenFacts {
                 var empty = f.getValue().path("empty");
                 if (empty.isBoolean())
                   facts.put(f.getKey(), empty.asBoolean() ? "" : JspGuards.NON_EMPTY);
+                else if (f.getValue().path("value").isBoolean())
+                  facts.put(f.getKey(), f.getValue().path("value").asBoolean());
               });
     } catch (IOException unreadable) {
       // No mode fact.

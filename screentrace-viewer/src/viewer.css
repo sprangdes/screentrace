@@ -1910,3 +1910,5 @@ button.api-chain-node:hover{border-color:#8A92A3;background:#FAFBFC}
 }
 /* Flow rows in feature cards scroll sideways with a thin scrollbar. */
 .feature-map *{scrollbar-width:thin}
+.preview-role{flex:none;font-size:12px;padding:4px 8px;border:1px solid var(--gray-200,#d5dae2);border-radius:8px;background:white;color:inherit}
+.preview-role[hidden]{display:none}

@@ -1,4 +1,5 @@
 import { projectSimulationData } from './simulation-data';
+import { applyRole, previewRoles, roleOpens } from './preview-roles';
 import { attachSimulation, outcomeButtons, OutcomeChoice } from './simulation-ui';
 import { setJourney } from './simulation';
 import { applyJourney, resetJourney, restoreInputs, snapshotInputs } from './journey-data';
@@ -1591,6 +1592,30 @@ try {
         }
         show('');
       };
+      // The page as one role sees it (ADR 0194); offered only when the application names roles.
+      const roleSwitch = element('select', undefined, 'preview-role');
+      roleSwitch.dataset.previewRole = 'true';
+      roleSwitch.setAttribute('aria-label', '以哪個角色檢視');
+      roleSwitch.title = '依 Spring Security 設定與頁面的角色條件，只顯示這個角色看得到的內容';
+      roleSwitch.hidden = !accessRoles.size;
+      for (const [value, label] of [['', '全部角色'] as [string, string], ...accessRoles]) {
+        const option = element('option', label);
+        option.value = value;
+        roleSwitch.append(option);
+      }
+      roleSwitch.value = previewRole;
+      const showRole = (doc: Document) => {
+        applyRole(doc, previewRole || undefined);
+        if (previewRole && !roleOpens(payload, id, previewRole))
+          viewer
+            ?.querySelector('.prototype-status')
+            ?.prepend(element('span', `「${accessRoles.get(previewRole)}」沒有權限開啟這個畫面。`));
+      };
+      roleSwitch.onchange = () => {
+        previewRole = roleSwitch.value;
+        const doc = frame?.contentDocument;
+        if (doc && current) showRole(doc);
+      };
       syncTrust();
       trust.onclick = () => {
         showTrust = !showTrust;
@@ -1628,6 +1653,7 @@ try {
           button.dataset.outcome = 'empty';
           viewer?.querySelector('.prototype-status')?.append(button);
         }
+        showRole(doc);
         decorate(doc, id);
         selectFromPreview(doc, id);
         preview.setAttribute('aria-busy', 'false');
@@ -1669,7 +1695,7 @@ try {
         top,
       });
       // The states and the demo-content switch sit above the preview, or in the full-window bar.
-      stageControls = [screenStates, pageStates, trust];
+      stageControls = [roleSwitch, screenStates, pageStates, trust];
       host.replaceChildren(viewer);
       placeControls();
       // A simulated click that requested APIs on the way here says so on the screen it arrived at.
@@ -1930,6 +1956,8 @@ try {
     mountLayoutSwitch();
   };
 
+  const accessRoles = previewRoles(payload);
+  let previewRole = '';
   let pendingNotice: string | undefined;
   let pendingOutcomes: OutcomeChoice[] = [],
     searched = false;

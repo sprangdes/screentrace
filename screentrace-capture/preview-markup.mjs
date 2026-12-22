@@ -261,6 +261,28 @@ export function annotateConditions(source, truth = () => undefined) {
         if (token.selfClosing) stack.pop();
         return '';
       }
+      // Spring Security's authorize tag: its content belongs to the roles it names (ADR 0194).
+      if (/^(?:sec|security):authorize$/.test(token.name || '')) {
+        if (token.closing) {
+          const index = stack.findLastIndex((s) => s.kind === 'authorize');
+          if (index >= 0) stack.splice(index);
+        } else if (!token.selfClosing) {
+          const a = attributes(token.text),
+            any = a.ifanygranted ?? a.ifAnyGranted,
+            none = a.ifnotgranted ?? a.ifNotGranted,
+            every = a.ifallgranted ?? a.ifAllGranted;
+          const access =
+            a.access ??
+            any ??
+            (none ? `!hasAnyRole('${none.split(/\s*,\s*/).join("','")}')` : undefined) ??
+            every
+              ?.split(/\s*,\s*/)
+              .map((r) => `hasRole('${r}')`)
+              .join(' and ');
+          stack.push({ kind: 'authorize', access });
+        }
+        return '';
+      }
       // Struts logic tags stay as written; they only tell their content's page state (ADR 0181).
       if (token.name?.startsWith('logic:')) {
         const tag = token.name.slice(6);
@@ -273,11 +295,16 @@ export function annotateConditions(source, truth = () => undefined) {
       }
       if (stack.some((s) => s.decision === false)) return '';
       if (!token.name || token.closing) return token.text;
-      const text = removeReserved(token.text, [
+      const access = stack.filter((s) => s.access).map((s) => s.access);
+      const plain = removeReserved(token.text, [
         'data-st-conditional',
         'data-st-condition',
         'data-st-state',
+        'data-st-role-access',
       ]);
+      const text = access.length
+        ? add(plain, { 'data-st-role-access': JSON.stringify(access) })
+        : plain;
       const conditions = stack
         .filter((s) => s.condition && s.decision === undefined)
         .map((s) => s.condition);
