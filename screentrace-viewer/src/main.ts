@@ -1,5 +1,6 @@
 import { projectSimulationData } from './simulation-data';
-import { attachSimulation } from './simulation-ui';
+import { applyRole, previewRoles, roleOpens } from './preview-roles';
+import { attachSimulation, outcomeButtons, OutcomeChoice } from './simulation-ui';
 import { setJourney } from './simulation';
 import { applyJourney, resetJourney, restoreInputs, snapshotInputs } from './journey-data';
 import { inertDocument } from './inert-document';
@@ -1754,12 +1755,72 @@ try {
         }
         show('');
       };
+      // The page as one role sees it (ADR 0195); offered only when the application names roles.
+      const roleSwitch = element('select', undefined, 'preview-role');
+      roleSwitch.dataset.previewRole = 'true';
+      roleSwitch.setAttribute('aria-label', '以哪個角色檢視');
+      roleSwitch.title = '依 Spring Security 設定與頁面的角色條件，只顯示這個角色看得到的內容';
+      roleSwitch.hidden = !accessRoles.size;
+      for (const [value, label] of [['', '全部角色'] as [string, string], ...accessRoles]) {
+        const option = element('option', label);
+        option.value = value;
+        roleSwitch.append(option);
+      }
+      roleSwitch.value = previewRole;
+      const showRole = (doc: Document) => {
+        applyRole(doc, previewRole || undefined);
+        if (previewRole && !roleOpens(payload, id, previewRole))
+          viewer
+            ?.querySelector('.prototype-status')
+            ?.prepend(element('span', `「${accessRoles.get(previewRole)}」沒有權限開啟這個畫面。`));
+      };
+      roleSwitch.onchange = () => {
+        previewRole = roleSwitch.value;
+        const doc = frame?.contentDocument;
+        if (doc && current) showRole(doc);
+      };
       syncTrust();
       trust.onclick = () => {
         showTrust = !showTrust;
         syncTrust();
         const doc = frame?.contentDocument;
         if (doc && current) applyTrust(doc, current);
+      };
+      /** Content this place shows instead when the page has other data (ADR 0194). */
+      const offerAlternatives = (doc: Document) => {
+        const groups = new Map<string, HTMLElement[]>();
+        doc.querySelectorAll<HTMLElement>('[data-st-alternative]').forEach((n) => {
+          const key = n.dataset.stAlternative!;
+          groups.set(key, [...(groups.get(key) || []), n]);
+        });
+        for (const members of groups.values()) {
+          if (!members.some((n) => n.hasAttribute('data-st-alternative-off'))) continue;
+          const swap = () => {
+            members.forEach((n) => n.toggleAttribute('data-st-alternative-off'));
+            offer();
+          };
+          let button: HTMLElement | undefined;
+          const offer = () => {
+            const text = members
+              .filter(
+                (n) =>
+                  n.hasAttribute('data-st-alternative-off') &&
+                  !n.parentElement?.closest('[data-st-alternative-off]'),
+              )
+              .map((n) => n.textContent || '')
+              .join(' ')
+              .trim()
+              .replace(/\s+/g, ' ');
+            const [next] = outcomeButtons([
+              { label: text.slice(0, 48) || '另一種內容', run: swap },
+            ]);
+            next.dataset.outcome = 'content';
+            if (button) button.replaceWith(next);
+            else viewer?.querySelector('.prototype-status')?.append(next);
+            button = next;
+          };
+          offer();
+        }
       };
       frame = element('iframe');
       simulation = undefined;
@@ -1778,15 +1839,38 @@ try {
         const saved = arrival === 'history' ? history.current?.inputs : undefined;
         if (saved) restoreInputs(doc, saved);
         fillPageStates(doc);
+        const nothing = searched && doc.querySelector('[data-st-state="empty"]');
+        searched = false;
+        if (nothing) {
+          const [button] = outcomeButtons([
+            {
+              label:
+                (nothing.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) || '查無資料',
+              run: () =>
+                pageStates.querySelector<HTMLButtonElement>('[data-page-state="empty"]')?.click(),
+            },
+          ]);
+          button.dataset.outcome = 'empty';
+          viewer?.querySelector('.prototype-status')?.append(button);
+        }
+        offerAlternatives(doc);
+        showRole(doc);
         decorate(doc, id);
         selectFromPreview(doc, id);
         preview.setAttribute('aria-busy', 'false');
         shown();
         doc.addEventListener('keydown', onKey);
         simulation = attachSimulation(payload, id, own, viewer!, {
-          focus: (target, notice) => openScreen(target, { notice, refresh: true, simulated: true }),
+          focus: (target, notice, outcomes, searched) =>
+            openScreen(target, { notice, outcomes, searched, refresh: true, simulated: true }),
           api: (target) => showApi(target),
           thumbnail,
+          html: previewHtml,
+          back: () => {
+            rememberInputs();
+            const visit = history.move(-1, viewerScroll());
+            if (visit) openScreen(visit.screenId, { push: false });
+          },
         });
         setTimeout(() => {
           if (current === id) prepare(nextUndecidedId());
@@ -1812,15 +1896,15 @@ try {
         top,
       });
       // The states and the demo-content switch sit above the preview, or in the full-window bar.
-      stageControls = [screenStates, pageStates, trust];
+      stageControls = [roleSwitch, screenStates, pageStates, trust];
       host.replaceChildren(viewer);
       placeControls();
       // A simulated click that requested APIs on the way here says so on the screen it arrived at.
-      if (pendingNotice) {
-        const status = viewer.querySelector('.prototype-status');
-        if (status) status.textContent = pendingNotice;
-        pendingNotice = undefined;
-      }
+      const status = viewer.querySelector('.prototype-status');
+      if (pendingNotice && status) status.textContent = pendingNotice;
+      if (pendingOutcomes.length) status?.append(...outcomeButtons(pendingOutcomes));
+      pendingNotice = undefined;
+      pendingOutcomes = [];
     });
   const highlightTriggers = (triggers: string[] | undefined) => {
     const doc = frame?.contentDocument;
@@ -2073,7 +2157,11 @@ try {
     mountLayoutSwitch();
   };
 
+  const accessRoles = previewRoles(payload);
+  let previewRole = '';
   let pendingNotice: string | undefined;
+  let pendingOutcomes: OutcomeChoice[] = [],
+    searched = false;
   // How the shown screen was reached: by a simulated action, by the history buttons, or directly.
   let arrival: 'simulated' | 'history' | 'direct' = 'direct';
   const rememberInputs = () => {
@@ -2087,6 +2175,9 @@ try {
       component?: string;
       push?: boolean;
       notice?: string;
+      outcomes?: OutcomeChoice[];
+      /** Reached by a query form: the page's empty result can be chosen. */
+      searched?: boolean;
       refresh?: boolean;
       simulated?: boolean;
     } = {},
@@ -2096,7 +2187,9 @@ try {
     if (options.push !== false) rememberInputs();
     if (arrival === 'direct') resetJourney();
     pendingNotice = options.notice;
-    if (pendingNotice && current === id && viewer) {
+    pendingOutcomes = options.outcomes || [];
+    searched = !!options.searched;
+    if (pendingNotice && current === id && viewer && !refreshing) {
       const status = viewer.querySelector('.prototype-status');
       if (status) status.textContent = pendingNotice;
       pendingNotice = undefined;

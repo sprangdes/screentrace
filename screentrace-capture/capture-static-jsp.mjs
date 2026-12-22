@@ -22,11 +22,13 @@ import {
 } from './capture-pool.mjs';
 import {
   annotateConditions,
+  annotateMessages,
   annotateSource,
   convertControls,
   expressionList,
   markupTokens,
   markupAttributes,
+  addMarkupAttributes,
   replaceMarkupAttribute,
   stripMarkupAttributes,
   replaceDynamicExpressions,
@@ -35,7 +37,12 @@ import {
   deduplicateMappings,
   discoverSpringResourceMappings,
 } from './spring-resource-mappings.mjs';
-import { loadStrutsMessageCatalog, renderStrutsMessages } from './struts-messages.mjs';
+import {
+  loadStrutsMessageCatalog,
+  renderStrutsMessages,
+  loadSpringMessageCatalog,
+  renderSpringMessages,
+} from './struts-messages.mjs';
 import { loadStrutsMenus, expandStrutsMenus } from './struts-menu.mjs';
 import { renderUnsupportedJsfTags } from './unsupported-components.mjs';
 import { prepareReactPreview } from './react-preview.mjs';
@@ -76,6 +83,18 @@ const styleCapture = {
   defaults: {},
   diagnostics: [],
 };
+/** Model and flash attributes that carry a handler's message (ADR 0194). */
+const messageKeys = new Set(
+  graph.nodes.flatMap((node) => {
+    try {
+      return JSON.parse(node.attributes?.pageOutcomes || '[]').flatMap((o) =>
+        Object.keys(o.model || {}),
+      );
+    } catch {
+      return [];
+    }
+  }),
+);
 const endpointByPath = new Map(
   graph.nodes
     .filter((node) => node.type === 'ENDPOINT')
@@ -133,6 +152,7 @@ if (previewV2) {
 const tagRoot = path.join(webRoot, 'WEB-INF/tags');
 const strutsMessages = await loadStrutsMessageCatalog(target, webRoot);
 const strutsMenus = await loadStrutsMenus(target, webRoot);
+const springMessages = previewV2 ? await loadSpringMessageCatalog(target, webRoot) : new Map();
 const htmlRoot = path.join(output, 'static-preview');
 const screenshotRoot = path.join(output, 'screenshots');
 const htmlRootReal = await createDirectoryWithin(output, htmlRoot);
@@ -580,10 +600,27 @@ async function expandTiles(source, context, currentFile, stack, depth) {
   });
 }
 function placeholder(expression) {
-  const value = expression.trim();
+  const value = expression.trim().replace(/^(?:session|request|application|page)Scope\./, '');
   const escaped = value.match(/^fn:escapeXml\((.+)\)$/);
   if (escaped) return placeholder(escaped[1]);
-  if (/(^|[._])(premium|amount|total|price|fee)$/i.test(value)) return '1,000';
+  // `empty x ? … : x.name`: a filled record shows its own value.
+  const filled = value.match(/^(?:not\s+|!\s*)?empty\s+[\w.]+\s*\?([^?]*):([^?]*)$/);
+  if (filled) {
+    const side = filled[/^(?:not\s|!)/.test(value) ? 1 : 2].trim();
+    return /^(['"]).*\1$/.test(side) ? side.slice(1, -1) : placeholder(side);
+  }
+  // Mirrored by `sample` in the viewer's journey-data.ts.
+  if (
+    /^fn:length\(/.test(value) ||
+    /(?:^|\.)(?:page|pageNo|pageCount|totalPages|count|size)$/.test(value)
+  )
+    return '1';
+  if (/\.\w*(?:At|Date|_at|_date)$/.test(value) && !/birthDate$/.test(value)) return '2026/01/01';
+  if (
+    /(^|[._])(premium|amount|total|price|fee)$/i.test(value) ||
+    /[a-z](Premium|Amount|Total|Price|Fee)$/.test(value)
+  )
+    return '1,000';
   if (value.includes('pageContext')) return '';
   if (/\.id$/.test(value)) return '1';
   if (/\.(firstName|givenName)$/.test(value)) return 'Alex';
@@ -596,6 +633,13 @@ function placeholder(expression) {
   if (/\.type\.name$/.test(value)) return 'Dog';
   if (/\.(name|title)$/.test(value)) return /owner/.test(value) ? 'Alex Johnson' : 'Buddy';
   if (/errorMessage/.test(value)) return 'Validation message';
+  // A record's value is named by its own property, not by the record: `p.owner_name` → `OwnerName`.
+  // No spaces: the same text can be part of an id.
+  const path = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/.test(value) ? value.split('.') : null;
+  if (path) {
+    if (path.length > 2 && ['label', 'name', 'code', 'value'].includes(path.at(-1))) path.pop();
+    return path.at(-1).replace(/(?:^|_+)([A-Za-z])/g, (_, c) => c.toUpperCase());
+  }
   return value.split(/[.[' ]/)[0].replace(/^./, (c) => c.toUpperCase()) || 'Sample value';
 }
 function replaceExpressions(source, values = {}, facts = {}) {
@@ -718,6 +762,7 @@ function screenModelFacts(screen) {
   try {
     for (const [key, value] of Object.entries(JSON.parse(screen.attributes?.requestFacts || '{}')))
       if (typeof value?.empty === 'boolean') common['#empty:' + key] = value.empty;
+      else if (typeof value?.value === 'boolean') common[key] = value.value;
   } catch {
     // No request mode.
   }
@@ -737,6 +782,134 @@ function stripJstlUrlDefinitions(source) {
       return '';
     })
     .join('');
+}
+
+/**
+ * A link that opens a `<c:url var>` with parameters keeps their written expressions, so following it
+ * carries the values the journey knows (ADR 0194). Parameters written differently per branch are
+ * left out.
+ */
+function annotateLinkQueries(source) {
+  const known = new Map();
+  let current;
+  for (const token of markupTokens(source)) {
+    if (token.name === 'c:url') {
+      const variable = token.closing ? undefined : markupAttributes(token.text).var;
+      current = variable && !token.selfClosing ? variable : undefined;
+      if (variable) known.set(variable, [...(known.get(variable) || []), {}]);
+    } else if (token.name === 'c:param' && !token.closing && current) {
+      const { name, value } = markupAttributes(token.text);
+      if (name && value)
+        known.get(current).at(-1)[name] = value.replace(/^\$\{\s*(.*?)\s*}$/, '=$1');
+    }
+  }
+  return markupTokens(source)
+    .map((token) => {
+      if (token.name !== 'a' || token.closing) return token.text;
+      const variable = /\$\{\s*(?:fn:escapeXml\(\s*)?([A-Za-z_]\w*)\s*\)?\s*}/.exec(
+        markupAttributes(token.text).href || '',
+      )?.[1];
+      const definitions = known.get(variable) || [],
+        query = {};
+      for (const [name, value] of Object.entries(Object.assign({}, ...definitions)))
+        if (
+          !/\$\{/.test(value) &&
+          definitions.every((d) => d[name] === undefined || d[name] === value)
+        )
+          query[name] = value;
+      return Object.keys(query).length
+        ? addMarkupAttributes(token.text, { 'data-st-query': JSON.stringify(query) })
+        : token.text;
+    })
+    .join('');
+}
+
+/** A search form opens empty: its fields repeat the last search, which has not happened yet. */
+function blankSearchFields(source) {
+  let search = false;
+  return markupTokens(source)
+    .map((token) => {
+      if (token.name === 'form')
+        search =
+          !token.closing && (markupAttributes(token.text).method || 'get').toLowerCase() === 'get';
+      if (search && token.name === 'option' && !token.closing)
+        return token.text.replace(
+          /\$\{[^}]*\?\s*(['"])\s*selected[^'"]*\1\s*:\s*(['"])\s*\2\s*\}/g,
+          '',
+        );
+      if (!search || token.name !== 'input' || token.closing) return token.text;
+      const { type = 'text', value } = markupAttributes(token.text);
+      return ['text', 'search', 'date', 'number', 'tel', 'email'].includes(type.toLowerCase()) &&
+        value?.includes('${')
+        ? replaceMarkupAttribute(token.text, 'value', '')
+        : token.text;
+    })
+    .join('');
+}
+
+/** A word in a link or button that depends on one compared value, so it can follow the journey. */
+function annotateChoices(source) {
+  const choice =
+    /\$\{\s*([\w.]+)\s+(eq|ne|==|!=)\s+'([^'\\{}]*)'\s*\?\s*'([^'\\{}<]*)'\s*:\s*'([^'\\{}<]*)'\s*}/g;
+  let rows = 0,
+    action = false;
+  return markupTokens(source)
+    .map((token) => {
+      if (token.name === 'c:foreach' && !token.selfClosing) rows += token.closing ? -1 : 1;
+      if (['a', 'button'].includes(token.name)) action = !token.closing;
+      if (token.name || rows || !action) return token.text;
+      return token.text.replace(
+        choice,
+        (written, ...parts) =>
+          addMarkupAttributes('<span>', { 'data-st-choice': JSON.stringify(parts.slice(0, 5)) }) +
+          written +
+          '</span>',
+      );
+    })
+    .join('');
+}
+
+/**
+ * A list whose rows offer different actions by their own data (`${n.enabled ? '停用' : '啟用'}`)
+ * shows two sample rows, one for each side, so both actions can be followed (ADR 0194).
+ */
+function contrastRows(source) {
+  const tokens = markupTokens(source);
+  let result = '',
+    cursor = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const begin = tokens[i];
+    if (begin.name !== 'c:foreach' || begin.closing || begin.selfClosing || begin.start < cursor)
+      continue;
+    const variable = markupAttributes(begin.text).var;
+    if (!/^[A-Za-z_]\w*$/.test(variable || '')) continue;
+    const close = tokens.findIndex((token, at) => at > i && token.name === 'c:foreach');
+    if (close < 0 || !tokens[close].closing) continue;
+    const inner = tokens.slice(i + 1, close);
+    if (inner.find((token) => token.name && !token.name.includes(':'))?.name !== 'tr') continue;
+    const choice = new RegExp(
+      `\\$\\{\\s*([^?{}'"]*\\b${variable}\\.\\w[^?{}]*?)\\s*\\?\\s*(['"])([^'"\\\\{}]*)\\2\\s*:\\s*(['"])([^'"\\\\{}]*)\\4\\s*}`,
+      'g',
+    );
+    const differs = inner.some(
+      (token, at) =>
+        ['button', 'a'].includes(token.name) &&
+        !token.closing &&
+        !inner[at + 1]?.name &&
+        new RegExp(choice.source).test(inner[at + 1]?.text || ''),
+    );
+    if (!differs) continue;
+    const start = begin.start + begin.text.length,
+      body = source.slice(start, tokens[close].start);
+    result +=
+      source.slice(cursor, tokens[close].start) +
+      body.replace(
+        choice,
+        (_, guard, a, yes, b, no) => '${' + guard + ' ? ' + a + no + a + ' : ' + b + yes + b + '}',
+      );
+    cursor = tokens[close].start;
+  }
+  return result + source.slice(cursor);
 }
 
 function sampleFilteredRows(source, screen, sampleGuards) {
@@ -1040,6 +1213,17 @@ function rewriteAssetUrls(source) {
         : _;
     });
 }
+/**
+ * Scripts leave the preview, except markup templates (`type="text/template"`): they are data the
+ * page copies, kept as an inert `<template>` so a page plan can use them (ADR 0192).
+ */
+function inertTemplates(script) {
+  const open = script.match(/^<script\b([^>]*)>/i);
+  const type = /\btype\s*=\s*["']?(?:text\/(?:html|template|x-[\w-]+)|x-tmpl[\w-]*)["']?/i;
+  if (!open || !type.test(open[1])) return '';
+  const id = /\bid\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i.exec(open[1])?.[0] ?? '';
+  return `<template ${id}>${script.slice(open[0].length).replace(/<\/script\s*>$/i, '')}</template>`;
+}
 function htmlControls(source) {
   return source
     .replace(/<c:url\b[^>]*?\bvalue\s*=\s*(["'])(.*?)\1[^>]*\/>/gi, '$2')
@@ -1073,11 +1257,15 @@ function htmlControls(source) {
     .replace(/<\/spring:(?:bind|message)>/g, '')
     .replace(/<jsp:(?:body|attribute)[^>]*>/g, '')
     .replace(/<\/jsp:(?:body|attribute)>/g, '')
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, inertTemplates)
     .replace(/<(?:iframe|object|embed|base)\b[^>]*>[\s\S]*?<\/(?:iframe|object|embed)\s*>/gi, '')
     .replace(/<(?:iframe|object|embed|base)\b[^>]*\/?>/gi, '')
     .replace(/<meta\b(?=[^>]*http-equiv\s*=\s*["']?refresh)[^>]*>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(\s+)on([a-z]+)(\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))/gi, '$1data-st-on-$2$3')
+    .replace(
+      /(\s+)href(\s*=\s*)(["'])\s*javascript:(?!\s*(?:void\s*\(?\s*0\s*\)?)?\s*;?\s*\3)([\s\S]*?)\3/gi,
+      '$1data-st-on-href$2$3$4$3',
+    )
     .replace(
       /\s+(href|src|action|formaction|xlink:href)\s*=\s*(["'])\s*(?:javascript:|file:|https?:|data:text\/html)[\s\S]*?\2/gi,
       '',
@@ -1095,6 +1283,7 @@ const HEAD_TAG = /<head(\s[^>]*)?>/i;
  * that state on the root element, so the screenshot and the default preview show the data state.
  */
 const pageStateCss = [
+  '[data-st-role-hidden],[data-st-alternative-off]{display:none!important}',
   'html:not([data-st-show-state]) [data-st-state]{display:none!important}',
   ...['loading', 'error', 'empty'].map(
     (state) =>
@@ -1184,6 +1373,7 @@ async function renderJsp(screen) {
   );
   source = await expandTags(source, { customScript: custom });
   source = renderStrutsMessages(source, strutsMessages);
+  source = renderSpringMessages(source, springMessages);
   source = renderUnsupportedJsfTags(source);
   const modelFacts = previewV2 ? screenModelFacts(screen) : {};
   const stateField = screen.attributes?.jspStateField;
@@ -1209,14 +1399,28 @@ async function renderJsp(screen) {
     return '';
   });
   if (previewV2) {
-    source = stripJstlUrlDefinitions(source);
+    source = stripJstlUrlDefinitions(annotateLinkQueries(blankSearchFields(source)));
     const sampleGuards = new Set();
-    source = sampleFilteredRows(source, screen, sampleGuards);
+    source = annotateChoices(contrastRows(sampleFilteredRows(source, screen, sampleGuards)));
     source = convertControls(
-      annotateConditions(source, (guard) =>
-        sampleGuards.has(guard)
-          ? true
-          : jspBoolean(guard.replace(/^\$\{(.*)}$/, '$1').trim(), modelFacts, !!stateField),
+      annotateMessages(
+        annotateConditions(
+          source,
+          (guard) =>
+            sampleGuards.has(guard)
+              ? true
+              : messageKeys.has(/^\$\{\s*(?:not\s+|!\s*)empty\s+(\w+)\s*}$/.exec(guard)?.[1])
+                ? undefined // Hidden until an outcome sets the message, in every state of the page.
+                : jspBoolean(guard.replace(/^\$\{(.*)}$/, '$1').trim(), modelFacts, !!stateField),
+          (guard) => {
+            const test = guard.replace(/^\$\{(.*)}$/, '$1').trim();
+            return (
+              /^(?:not\s+|!\s*)empty\s+[A-Za-z_][\w.]*$/.test(test) &&
+              jspBoolean(test, modelFacts, false) === undefined
+            );
+          },
+        ),
+        messageKeys,
       ),
     );
     source = source.replace(/<%(?!@|--)[\s\S]*?%>/g, '示例值');
@@ -1234,8 +1438,8 @@ async function renderJsp(screen) {
   if (!HEAD_TAG.test(source)) source = source.replace(/<html\b[^>]*>/i, '$&<head></head>');
   source = source.replace(HEAD_TAG, (head) => head + CSP_META);
   source = source
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, inertTemplates)
+    .replace(/(\s)on([a-z]+)(\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))/gi, '$1data-st-on-$2$3');
   if (previewV2) {
     source = source.replace(
       HEAD_TAG,

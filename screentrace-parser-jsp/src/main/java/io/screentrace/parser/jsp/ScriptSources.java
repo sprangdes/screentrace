@@ -487,6 +487,32 @@ public final class ScriptSources {
           } else {
             int end = MarkupTag.indexOfIgnoreCase(source, "</script", tag.end() + 1);
             String type = tag.attribute("type");
+            if (end >= 0 && type != null && type.matches("text/(?:html|template|x-[\\w-]+)"))
+              // Markup the page copies later: its handlers run on the copies (ADR 0192).
+              for (var inner : MarkupTag.scan(source.substring(tag.end() + 1, end)))
+                for (var attr : inner.attributes().entrySet())
+                  if (!inner.closing() && attr.getKey().matches("on[a-z]{3,20}"))
+                    scripts.add(
+                        new Script(
+                            path,
+                            bodyLine + inner.attributeLine(attr.getKey()) - 1,
+                            attr.getValue(),
+                            false,
+                            "template:" + attr.getKey().substring(2),
+                            null,
+                            path,
+                            "CONFIRMED",
+                            attr.getValue(),
+                            withProof(
+                                valueProof,
+                                proof(
+                                    new SourceLocation(
+                                        path, bodyLine + inner.attributeLine(attr.getKey()) - 1),
+                                    "CONFIRMED",
+                                    "樣板標記的 JS 事件屬性")),
+                            Map.copyOf(elValues),
+                            guard,
+                            null));
             if (end >= 0
                 && (type == null
                     || Set.of("module", "text/javascript", "application/javascript")

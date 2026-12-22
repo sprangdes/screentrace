@@ -49,6 +49,7 @@ public final class SpringMvcAnalyzer {
     State state = new State(inventory.root(), inventory.javaFiles());
     state.rootDispatcher = SpringRequestConditions.rootDispatcher(inventory);
     ParsedJavaUnits units = new ParsedJavaUnits(inventory.root());
+    var thrown = new SpringThrownMessages(inventory, units);
     for (String message : inventory.diagnostics())
       state.diagnostics.add(
           new Diagnostic(
@@ -122,18 +123,26 @@ public final class SpringMvcAnalyzer {
     completed = SpringControllerFlow.project(completed);
     completed = SpringDataSimulation.enrich(completed, inventory, units);
     completed = SpringDtoSimulation.enrich(completed, inventory, units);
+    completed = SpringDownloads.enrich(SpringResponses.enrich(completed, thrown), thrown);
+    completed = SpringRequestValues.enrich(completed, thrown);
     // The application's own access rule decides who sees which screen (ADR 0188).
     var roles = SpringSessionRoles.rule(inventory, units);
     return io.screentrace.core.GraphIntegrityValidator.requireAnalysis(
         SpringSessionRoles.personas(
-            JspStateVariants.enrich(
-                JspScreenFacts.enrich(
-                    SpringSessionRoles.annotate(
-                        SpringRequestVariants.enrich(
-                            SpringSubmittedModel.enrich(completed, inventory, units),
-                            inventory,
-                            units),
-                        roles)),
+            SpringSecurityAccess.enrich(
+                SpringPageOutcomes.enrich(
+                    JspStateVariants.enrich(
+                        JspScreenFacts.enrich(
+                            SpringSessionRoles.annotate(
+                                SpringRequestVariants.enrich(
+                                    SpringSubmittedModel.enrich(completed, inventory, units),
+                                    inventory,
+                                    units),
+                                roles)),
+                        inventory,
+                        units),
+                    inventory,
+                    thrown),
                 inventory,
                 units),
             roles,
@@ -324,7 +333,15 @@ public final class SpringMvcAnalyzer {
     try {
       for (ClassOrInterfaceDeclaration type :
           units.parse(file).findAll(ClassOrInterfaceDeclaration.class)) {
-        if (!SpringMappings.isController(type)) continue;
+        if (!SpringMappings.isController(type)) {
+          // Error pages declared once, on a shared base class or as controller advice (ADR 0194).
+          if (type.isAbstract() || annotation(type, "ControllerAdvice") != null)
+            for (MethodDeclaration method : type.getMethods())
+              if (annotation(method, "ExceptionHandler") != null
+                  && !SpringMappings.respondsWithBody(type, method))
+                addExceptionHandler(type, method, relative, viewConstants(type), state);
+          continue;
+        }
         var declaredBases = SpringMappingPaths.of(annotation(type, "RequestMapping"), type);
         SpringMappingPaths.report(
             declaredBases,

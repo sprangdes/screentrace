@@ -7,8 +7,12 @@ export interface Intent {
   href?: string;
   valid?: boolean;
   uncheckedRequired?: boolean;
+  /** A required text field or list is still blank, so a browser would not send the form. */
+  blankRequired?: boolean;
   dialogIds?: string[];
   componentId?: string;
+  /** The page plan already played the element's scripts; only its own action is left (ADR 0192). */
+  planned?: boolean;
 }
 export type SimulationReason =
   | 'NO_GRAPH_COMPONENT'
@@ -23,6 +27,10 @@ export type SimulationReason =
 export interface Effect {
   inputProjection?: Record<string, string>;
   feedback?: Record<string, string>;
+  /** Every handler on the way reaches this screen by its unguarded return. */
+  mainThrough?: boolean;
+  /** What the same request can answer instead: validation and business errors (ADR 0194). */
+  alternatives?: Effect[];
   dataAction?: DataAction;
   checks?: {
     kind: 'required' | 'selection';
@@ -131,6 +139,7 @@ function screens(payload: Payload, targetId: string, paths: string[]): Effect[] 
     resolution: string,
     seen: Set<string>,
     depth: number,
+    through = true,
   ) => {
     if (seen.has(id)) return;
     const node = nodes.get(id);
@@ -171,6 +180,7 @@ function screens(payload: Payload, targetId: string, paths: string[]): Effect[] 
           node.name + (node.attributes.jspStateLabel ? `（${node.attributes.jspStateLabel}）` : ''),
         resolution,
         evidence: proof,
+        ...(through ? { mainThrough: true } : {}),
       });
       return;
     }
@@ -218,6 +228,7 @@ function screens(payload: Payload, targetId: string, paths: string[]): Effect[] 
               : resolution,
         next,
         depth + 1,
+        through && mainReturns(edge.evidence || []),
       );
     }
   };
@@ -226,6 +237,18 @@ function screens(payload: Payload, targetId: string, paths: string[]): Effect[] 
     (a, b) =>
       compare(a.targetId || '', b.targetId || '') || compare(JSON.stringify(a), JSON.stringify(b)),
   );
+}
+/** Whether every controller return on this edge is its method's unguarded one. */
+function mainReturns(evidence: Evidence[]): boolean {
+  const methods = (parser: string, pattern: RegExp) =>
+    new Set(
+      evidence
+        .filter((e) => e.parser === parser)
+        .map((e) => pattern.exec(e.detail || '')?.[1])
+        .filter(Boolean),
+    );
+  const main = methods('SpringMainPath', /方法=([^；]+)/);
+  return [...methods('SpringControllerReturns', /；方法=([^；]+)/)].every((m) => main.has(m));
 }
 function serverRules(payload: Payload, endpoint: string): Rule[] {
   return (payload.graph.validationRules || []).filter((r) => {
@@ -237,6 +260,23 @@ function serverRules(payload: Payload, endpoint: string): Rule[] {
       return false;
     }
   });
+}
+/** Where a request to this endpoint leads: one screen, or the possible ones to choose from. */
+export function screenOutcomes(payload: Payload, endpoint: string): Effect {
+  const node = payload.graph.nodes.find((n) => n.id === endpoint);
+  return finalize(
+    effect(
+      payload,
+      {
+        id: '',
+        type: node?.attributes.httpMethod === 'POST' ? 'SUBMIT_FORM' : 'NAVIGATE',
+        evidence: [],
+      } as unknown as Behavior,
+      endpoint,
+      { tag: 'a' },
+      'INFERRED',
+    ),
+  );
 }
 export function staticAction(b: Behavior): Effect | undefined {
   for (const proof of b.evidence || [])
@@ -335,7 +375,113 @@ export function staticAction(b: Behavior): Effect | undefined {
       } catch {}
   return undefined;
 }
+interface PageOutcome {
+  model?: Record<string, string>;
+  fields?: Record<string, string>;
+  when?: string;
+  main?: boolean;
+  to: string[];
+}
+function pageOutcomes(payload: Payload, endpoint: string): PageOutcome[] {
+  const handlers = (payload.graph.relationships || [])
+    .filter((e) => e.type === 'HANDLED_BY' && e.from === endpoint)
+    .map((e) => e.to);
+  return payload.graph.nodes
+    .filter((n) => handlers.includes(n.id) && n.attributes.pageOutcomes)
+    .flatMap((n) => {
+      try {
+        const raw = JSON.parse(n.attributes.pageOutcomes);
+        return Array.isArray(raw) ? raw.slice(0, 16) : [];
+      } catch {
+        return [];
+      }
+    });
+}
+/** The texts of an outcome; field messages are keyed `#field`. */
+function outcomeFeedback(outcome: PageOutcome): Record<string, string> {
+  const values: Record<string, string> = Object.create(null);
+  for (const [key, value] of Object.entries(outcome.model || {}))
+    if (/^[A-Za-z_]\w*$/.test(key) && typeof value === 'string') values[key] = value;
+  for (const [key, value] of Object.entries(outcome.fields || {}))
+    if (typeof value === 'string') values['#' + key] = value;
+  return values;
+}
+/** The file a request answers with (ADR 0194): "" when its name is not known, undefined when none. */
+function downloaded(payload: Payload, endpoint: string): string | undefined {
+  const handlers = (payload.graph.relationships || [])
+    .filter((e) => e.from === endpoint && e.type === 'HANDLED_BY')
+    .map((e) => payload.graph.nodes.find((n) => n.id === e.to)?.attributes.download);
+  return handlers.length === 1 ? handlers[0] : undefined;
+}
+/** Adds what else the request can answer to its result, and the normal result's own message. */
+function withOutcomes(payload: Payload, endpoint: string, result: Effect): Effect {
+  const known = pageOutcomes(payload, endpoint);
+  if (!known.length) return result;
+  const titles = new Map(payload.graph.nodes.map((n) => [n.id, n.name]));
+  const others = known
+    .filter((o) => !o.main)
+    .flatMap((o) =>
+      o.to
+        .flatMap((to) =>
+          continueJourney(payload, screens(payload, to, [])).filter(
+            (s) => s.kind === 'navigate' && s.targetId,
+          ),
+        )
+        .slice(0, 1)
+        .map((target): Effect => {
+          const feedback = outcomeFeedback(o),
+            text = [...new Set(Object.values(feedback))].slice(0, 3).join('；');
+          return {
+            kind: 'navigate',
+            targetId: target.targetId,
+            label: `${titles.get(target.targetId!) || target.label}：${text}`,
+            message: o.fields ? `輸入檢核未通過：${text}` : text,
+            feedback,
+            when: undefined,
+            expression: o.when,
+            resolution: 'INFERRED',
+          };
+        }),
+    );
+  const attach = (item: Effect): Effect => {
+    if (item.kind !== 'navigate') return item;
+    const main = known.find(
+      (o) =>
+        o.main && o.to.some((to) => to === item.targetId || sameFamily(payload, to, item.targetId)),
+    );
+    const feedback = main && { ...outcomeFeedback(main), ...item.feedback };
+    return {
+      ...item,
+      ...(feedback
+        ? { feedback, message: item.message || Object.values(feedback).join('；') }
+        : {}),
+      alternatives: others,
+    };
+  };
+  return result.kind === 'navigate'
+    ? attach(result)
+    : ['form', 'choices', 'invalid'].includes(result.kind)
+      ? { ...result, choices: result.choices?.map(attach) }
+      : result;
+}
+function sameFamily(payload: Payload, a?: string, b?: string): boolean {
+  const base = (id?: string) =>
+    payload.graph.nodes.find((n) => n.id === id)?.attributes.stateVariantOf || id;
+  return base(a) === base(b);
+}
 function effect(
+  payload: Payload,
+  b: Behavior,
+  targetId: string,
+  intent: Intent,
+  resolution: string,
+): Effect {
+  const result = requestEffect(payload, b, targetId, intent, resolution);
+  return ['NAVIGATE', 'SUBMIT_FORM'].includes(b.type)
+    ? withOutcomes(payload, targetId, result)
+    : result;
+}
+function requestEffect(
   payload: Payload,
   b: Behavior,
   targetId: string,
@@ -377,6 +523,15 @@ function effect(
       : unknown(b.expression, '彈窗內容無法從靜態分析重建');
   if (!['NAVIGATE', 'SUBMIT_FORM'].includes(b.type))
     return unknown(b.expression, '這個操作的結果取決於頁面腳本，靜態分析無法確認');
+  const file = downloaded(payload, targetId);
+  if (file !== undefined)
+    return {
+      kind: 'message',
+      operation: 'download',
+      message: `下載檔案${file ? `：${file}` : ''}（不會真的下載）`,
+      resolution,
+      evidence: b.evidence,
+    };
   const trigger = payload.graph.nodes.find((n) => n.id === b.triggerId);
   const transitions = jspTransitions(payload, b, targetId);
   const transitionNotice = transitions.length ? successNotice(payload, targetId) : undefined;
@@ -385,6 +540,7 @@ function effect(
     transitions.length
       ? transitions.flatMap((edge) => screens(payload, edge.to, []))
       : screens(payload, targetId, requestPaths(targetId, trigger, b.evidence || [])),
+    transitions.length > 0,
   );
   if (!outcomes.length)
     return {
@@ -530,6 +686,16 @@ function effect(
   };
 }
 /**
+ * The browser stops at a blank required field; the result once it is filled stays one click away.
+ * Only a single known result stops here: candidates stay listed as before (ADR 0085).
+ */
+function blankStop(intent: Intent, result: Effect): Effect {
+  const only = result.kind === 'form' && result.choices?.length === 1 ? result.choices[0] : result;
+  return intent.blankRequired && only.kind === 'navigate' && only.resolution !== 'AMBIGUOUS'
+    ? { kind: 'invalid', message: '請填寫必填欄位；瀏覽器會停在本頁。', choices: [result] }
+    : result;
+}
+/**
  * The handler's unguarded return (no if, catch, switch or loop around it) is what the request does
  * normally; guard and error branches are named in the notice (ADR 0186).
  */
@@ -542,6 +708,11 @@ function mainPath(outcomes: Effect[]): Effect | undefined {
       !o.dataAction?.conditional &&
       o.evidence?.some((proof) => proof.parser === 'SpringMainPath'),
   );
+  // A redirect to a request with its own guard ends, normally, at that request's own main return.
+  if (new Set(main.map((o) => o.targetId)).size > 1) {
+    const through = main.filter((o) => o.mainThrough);
+    if (through.length) main.splice(0, main.length, ...through);
+  }
   if (new Set(main.map((o) => o.targetId)).size !== 1) return undefined;
   const others = [
     ...new Set(
@@ -655,7 +826,11 @@ function simulateRaw(
   )
     return { ...unknown(), reason: 'NO_GRAPH_COMPONENT' };
   const all = componentBehaviors(payload, component),
-    behaviors = all.filter((b) => applicable(b, intent));
+    behaviors = all.filter(
+      (b) =>
+        applicable(b, intent) &&
+        !(intent.planned && b.evidence?.some((e) => e.parser === 'AcornStaticAnalyzer')),
+    );
   const effects: Effect[] = [];
   for (const b of behaviors) {
     const action = staticAction(b);
@@ -814,7 +989,7 @@ export function simulate(
   record: Partial<ElementRecord> | undefined,
   intent: Intent,
 ): Effect {
-  return finalize(simulateRaw(payload, screenId, record, intent));
+  return finalize(blankStop(intent, finalize(simulateRaw(payload, screenId, record, intent))));
 }
 /** Compatibility view of the outcome produced by simulate; contains no separate policy. */
 export function canSimulate(effect: Effect): boolean {
@@ -925,9 +1100,15 @@ function alternativeConditions(b: Behavior, ids: string[]): string[] | undefined
 
 /** Request modes (ADR 0186) of the latest screens of this simulated journey, e.g. a renewal. */
 let journey: Record<string, boolean> = {};
+let journeyStates: Record<string, string> = {};
 export function setJourney(payload: Payload, screens: string[]) {
   const nodes = new Map(payload.graph.nodes.map((n) => [n.id, n]));
   journey = {};
+  journeyStates = {};
+  for (const id of [...screens].reverse()) {
+    const { jspStateField: field, jspStateValue: value } = nodes.get(id)?.attributes || {};
+    if (field && value && !(field in journeyStates)) journeyStates[field] = value;
+  }
   for (const id of [...screens].reverse()) {
     const mode = requestMode(nodes.get(id));
     if (mode && !(mode.property in journey)) journey[mode.property] = mode.empty;
@@ -948,7 +1129,7 @@ function requestMode(node: { attributes: Record<string, string> } | undefined) {
   }
 }
 /** Where a request may open either mode of a page, the journey's mode is the one it continues. */
-function continueJourney(payload: Payload, outcomes: Effect[]): Effect[] {
+function continueJourney(payload: Payload, outcomes: Effect[], moves = false): Effect[] {
   const nodes = new Map(payload.graph.nodes.map((n) => [n.id, n]));
   const family = (id?: string) => {
     const node = id ? nodes.get(id) : undefined;
@@ -958,6 +1139,33 @@ function continueJourney(payload: Payload, outcomes: Effect[]): Effect[] {
     const mode = requestMode(id ? nodes.get(id) : undefined);
     return !!mode && mode.property in journey && journey[mode.property] === mode.empty;
   };
+  // A page with processing states is shown in the state this journey last saw it in.
+  const inState = (id?: string) => {
+    const node = id ? nodes.get(id) : undefined,
+      field = node?.attributes.jspStateField,
+      value = field ? journeyStates[field] : undefined;
+    if (!node || !value || node.attributes.jspStateValue === value) return undefined;
+    const base = node.attributes.stateVariantOf || node.id;
+    return payload.graph.nodes.find(
+      (n) =>
+        n.type === 'SCREEN' &&
+        n.attributes.jspStateField === field &&
+        n.attributes.jspStateValue === value &&
+        (n.id === base || n.attributes.stateVariantOf === base),
+    );
+  };
+  outcomes = moves
+    ? outcomes
+    : outcomes.map((outcome) => {
+        const state = outcome.kind === 'navigate' ? inState(outcome.targetId) : undefined;
+        return state
+          ? {
+              ...outcome,
+              targetId: state.id,
+              label: `${state.name}（${state.attributes.jspStateLabel || state.attributes.jspStateValue}）`,
+            }
+          : outcome;
+      });
   return outcomes.filter((outcome) => {
     const home = family(outcome.targetId);
     if (!home || fits(outcome.targetId)) return true;

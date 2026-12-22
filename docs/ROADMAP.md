@@ -662,3 +662,13 @@
 ## R117 進度檔的預設資料夾
 
 - WP191：存檔選單可設定預設資料夾，之後每份報表的進度檔自動建立在其中（`screentrace-review-<名稱>-<雜湊>.md`），已授權時第一次標記即開始存檔，資料夾中已有該報表的 md 時當作上次進度。記住的進度檔被移動或刪除時改為重新選擇（有預設資料夾時改用它）；自動存檔不搶已設定或正在載入的進度檔；待決定的提醒每次進入時一次；長檔名在選單內換行，選單重繪時不自行關閉。見 [ADR 0191](adr/0191-progress-file-default-folder.md)。
+
+## R118 頁面操作、訊息與角色和真實系統一致
+
+以擴充後的 `insure`（16 組、200 步操作）在真實系統與報表各執行一次比對。R117 與 ADR 0191 保留給 `r117-progress-file-folder` 分支。
+
+- WP192：頁面腳本寫成純資料的操作計畫並由報表套用。見 [ADR 0192](adr/0192-page-plans.md)。
+- WP193：JSON 回應的各種結果與業務例外訊息。見 [ADR 0193](adr/0193-response-outcomes.md)。
+- WP194：頁面請求的其他結果、原位訊息、下載、共用錯誤頁、連結參數與流程狀態延續。見 [ADR 0194](adr/0194-page-outcomes.md)。
+- WP195：Spring Security 角色檢視。見 [ADR 0195](adr/0195-security-roles-view.md)。
+- 測試：`screentrace-cli/src/test/spring-interaction.test.mjs` 以另一個範例專案從分析到操作報表驗證，不使用 `insure` 的內容。

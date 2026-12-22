@@ -15,6 +15,7 @@ import {
 } from './bindings.mjs';
 import { environment, lookup, resolveValue } from './values.mjs';
 import { expandModules } from './modules.mjs';
+import { pagePlan } from './page-plan.mjs';
 const AXIOS_REQUEST = /^axios\.(get|post|put|delete|patch|head|options|request)$/;
 const table = JSON.parse(readFileSync(new URL('./api-table.json', import.meta.url), 'utf8'));
 const functionTypes = new Set([
@@ -67,6 +68,26 @@ export function analyze(request) {
     globalValues = new Map(),
     angularFunctions = new Map(),
     runners = [];
+  runners.plans = [];
+  const openerNames = new Set();
+  const planScope = (known) => ({
+    functions: (name) => {
+      const found = known.functions.get(name) ?? [];
+      return found.length === 1 ? found[0] : null;
+    },
+    // Only literal initial values: the page's own later writes are plan steps.
+    global: (name) => {
+      const found = known.values.get(name);
+      if (found?.length !== 1) return undefined;
+      const node = found[0];
+      if (!node) return null;
+      if (node.type !== 'Literal' || node.regex) return undefined;
+      return typeof node.value === 'string' &&
+        /^\$\{pageContext\.request\.contextPath\}$/.test(node.value)
+        ? ''
+        : node.value;
+    },
+  });
   const maxDepth =
     Number.isInteger(request.maxDepth) && request.maxDepth >= 0 ? request.maxDepth : 10;
   const stable = (kind, ...parts) => {
@@ -154,7 +175,19 @@ export function analyze(request) {
     return result;
   };
   const provenTrim = trimHelpers(expanded.sources);
-  for (const unit of expanded.sources) {
+  const planSources = new Map(),
+    plans = [];
+  for (const original of expanded.sources) {
+    // `<c:out value='${x}'/>` inside an event attribute writes the same text as `${x}`.
+    const unit = original.event
+      ? {
+          ...original,
+          code: original.code.replace(
+            /<c:out\b[^>]*?\bvalue\s*=\s*(["'])(\$\{[^}]*\})\1[^>]*?(?:\/>|>\s*<\/c:out>)/g,
+            '$2',
+          ),
+        }
+      : original;
     const library = identifyLibrary(unit.file, unit.code);
     if (library) {
       libraries.push({ file: unit.file, name: library, source: { file: unit.file, line: 1 } });
@@ -588,6 +621,22 @@ export function analyze(request) {
       )
         return { selector: 'body', index: 0 };
       if (node?.type !== 'CallExpression') return null;
+      if (
+        node.callee.type === 'MemberExpression' &&
+        !node.callee.computed &&
+        node.callee.property.name === 'find' &&
+        typeof node.arguments[0]?.value === 'string'
+      ) {
+        const ref = domReference(node.callee.object, seen);
+        const join = (inner) =>
+          ref.selector
+            .split(',')
+            .flatMap((outer) => inner.split(',').map((part) => outer.trim() + ' ' + part.trim()))
+            .join(', ');
+        return ref?.library === 'jquery' && ref.selector !== 'this' && !/[[(]/.test(ref.selector)
+          ? { ...ref, selector: join(node.arguments[0].value) }
+          : null;
+      }
       const name = calleeName(node.callee),
         arg = node.arguments[0]?.value;
       const head = name?.split('.')[0];
@@ -1470,6 +1519,18 @@ export function analyze(request) {
       for (const child of children(node)) visit(child, ctx);
     }
     function bound(binding, ctx) {
+      if (
+        binding.triggerIds.length &&
+        binding.handler &&
+        binding.selector !== 'this' &&
+        !unit.event
+      )
+        for (const event of String(binding.event).trim().split(/\s+/))
+          plan(binding.handler, {
+            event: event.split('.')[0],
+            selector: binding.selector,
+            source: binding.source,
+          });
       const ids = binding.triggerIds.length ? binding.triggerIds : [unit.screenId ?? ctx.triggerId];
       for (const triggerId of ids) {
         const domGuard = unitDom.find((d) => d.componentId === triggerId)?.guard;
@@ -1714,6 +1775,52 @@ export function analyze(request) {
       }
       return false;
     }
+    if (!unit.module && !unit.controllerName) {
+      if (!planSources.has(unit.screenId))
+        planSources.set(unit.screenId, {
+          functions: new Map(),
+          values: new Map(),
+          openers: new Set(),
+        });
+      const known = planSources.get(unit.screenId);
+      if (!unit.event) {
+        for (const [name, entry] of rootEnv.functions)
+          known.functions.set(name, [
+            ...(known.functions.get(name) ?? []),
+            { node: entry.node, code, file: unit.file, line: source(entry.node).line },
+          ]);
+        for (const [name, entry] of rootEnv.values)
+          if (!functionTypes.has(entry.node?.type))
+            known.values.set(name, [...(known.values.get(name) ?? []), entry.node]);
+      }
+      for (const [, name] of code.matchAll(/\bopener\.([A-Za-z_$][\w$]*)\s*\(/g))
+        openerNames.add(name);
+    }
+    const plan = (handler, details) => {
+      if (unit.module || unit.controllerName || !unit.screenId) return;
+      runners.plans.push(() => {
+        const known = planSources.get(unit.screenId);
+        const compiled = pagePlan(handler, { ...planScope(known), code });
+        if (compiled) plans.push({ screenId: unit.screenId, ...details, ...compiled });
+      });
+    };
+    if (unit.event?.startsWith('template:')) {
+      // The copies made from this markup do not exist yet: only their plan is known (ADR 0192).
+      plan(parsed.ast, {
+        event: unit.event.slice(9),
+        selector: 'this',
+        attr: unit.code,
+        source: { file: unit.file, line: unit.line ?? 1 },
+      });
+      continue;
+    }
+    if (unit.event && unit.triggerId && unit.event !== 'load')
+      plan(parsed.ast, {
+        event: unit.event,
+        selector: 'this',
+        attr: unit.code,
+        source: { file: unit.file, line: unit.line ?? 1 },
+      });
     if (!globalFunctions.has(unit.screenId)) globalFunctions.set(unit.screenId, new Map());
     for (const [localName, entry] of rootEnv.functions) {
       if (rootEnv.invalid.has(localName.split('.')[0]) || (unit.module && !exports.has(localName)))
@@ -1761,7 +1868,28 @@ export function analyze(request) {
     });
   }
   for (const run of runners) run();
-  return { schemaVersion: '1.0', behaviors, rules, diagnostics, libraries };
+  for (const run of runners.plans) run();
+  // Functions a popup window calls through `opener` become plans of the screens that define them.
+  for (const [screenId, known] of planSources)
+    for (const name of [...openerNames].sort()) {
+      const found = planScope(known).functions(name);
+      if (!found || !screenId) continue;
+      const params = found.node.params.map((p) => p.name);
+      const compiled =
+        params.every(Boolean) &&
+        pagePlan(found.node, { ...planScope(known), code: found.code, params });
+      if (compiled)
+        plans.push({
+          screenId,
+          event: 'opener',
+          selector: '',
+          name,
+          params,
+          source: { file: found.file, line: found.line },
+          ...compiled,
+        });
+    }
+  return { schemaVersion: '1.0', behaviors, rules, diagnostics, libraries, plans };
 }
 
 /** Identifier names a parameter pattern declares: {a, b: c}, [d, ...e], f = 1. */

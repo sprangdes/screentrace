@@ -56,6 +56,13 @@ function matches(part, node) {
 }
 export function selectNodes(selector, dom, thisId = null) {
   if (selector === 'this') return dom.filter((n) => n.componentId === thisId || n.id === thisId);
+  // `#a, #b` selects both; commas inside brackets or quotes stay part of their selector.
+  const list =
+    typeof selector === 'string' ? (selector.match(/(?:\[[^\]]*\]|\([^)]*\)|[^,[(])+/g) ?? []) : [];
+  if (list.length > 1) {
+    const found = new Set(list.flatMap((part) => selectNodes(part.trim(), dom, thisId)));
+    return dom.filter((n) => found.has(n));
+  }
   const parts = splitSelector(selector);
   if (!parts) return [];
   const index = new Map(dom.map((n) => [n.id, n]));

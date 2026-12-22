@@ -359,6 +359,7 @@ public final class JavaScriptGraphContribution {
           }
           behaviors.put(behavior.id(), behavior);
         }
+        attachPagePlans(result.path("plans"), nodes);
         for (var item : result.path("diagnostics"))
           diagnostics.add(
               new Diagnostic(
@@ -387,6 +388,38 @@ public final class JavaScriptGraphContribution {
         List.copyOf(behaviors.values()),
         List.copyOf(rules.values()));
   }
+
+  /**
+   * Page plans (ADR 0192) belong to the screen whose scripts they come from, sorted so the same
+   * source always gives the same attribute.
+   */
+  private static void attachPagePlans(JsonNode plans, Map<String, GraphNode> nodes)
+      throws IOException {
+    Map<String, TreeSet<String>> byScreen = new TreeMap<>();
+    for (var item : plans) {
+      var plan = ((com.fasterxml.jackson.databind.node.ObjectNode) item).deepCopy();
+      String screen = plan.remove("screenId").asText();
+      byScreen.computeIfAbsent(screen, k -> new TreeSet<>()).add(JSON.writeValueAsString(plan));
+    }
+    for (var entry : byScreen.entrySet()) {
+      var node = nodes.get(entry.getKey());
+      if (node == null) continue;
+      Map<String, String> attributes = new TreeMap<>(node.attributes());
+      attributes.put(PAGE_PLANS, "[" + String.join(",", entry.getValue()) + "]");
+      nodes.put(
+          node.id(),
+          new GraphNode(
+              node.id(),
+              node.type(),
+              node.name(),
+              attributes,
+              node.source(),
+              node.confidence(),
+              node.evidence()));
+    }
+  }
+
+  static final String PAGE_PLANS = "pagePlans";
 
   static JsonNode run(Map<String, Object> request) throws Exception {
     Path current = Path.of("").toAbsolutePath(),

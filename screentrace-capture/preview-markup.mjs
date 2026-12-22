@@ -224,7 +224,7 @@ export function annotateSource(source, file, nodes = [], parentAnchor = '') {
     .join('');
 }
 
-export function annotateConditions(source, truth = () => undefined) {
+export function annotateConditions(source, truth = () => undefined, unsure = () => false) {
   const stack = [];
   return markupTokens(source)
     .map((token) => {
@@ -244,6 +244,13 @@ export function annotateConditions(source, truth = () => undefined) {
             kind === 'when'
               ? test
               : `otherwise（前述條件皆不成立：${choose?.seen.join(' | ') || '未知條件'}）`;
+          // `not empty X` assumed false only because X is unknown: its content stays in the page as the
+          // other thing this place can show (ADR 0194).
+          const other =
+            kind === 'when' && truth(test) === false && unsure(test)
+              ? test.replace(/^\$\{(.*)}$/, '$1').trim()
+              : undefined;
+          if (other && choose) choose.pending ??= other;
           const current = kind === 'when' ? truth(test) : true,
             previous = choose?.decisions || [],
             decision =
@@ -256,9 +263,35 @@ export function annotateConditions(source, truth = () => undefined) {
             choose?.seen.push(test);
             choose?.decisions.push(current);
           }
-          stack.push({ kind, condition, decision });
+          stack.push(
+            other && choose?.pending === other && !previous.includes(true)
+              ? { kind, other }
+              : { kind, condition, decision, instead: decision === true && choose?.pending },
+          );
         }
         if (token.selfClosing) stack.pop();
+        return '';
+      }
+      // Spring Security's authorize tag: its content belongs to the roles it names (ADR 0195).
+      if (/^(?:sec|security):authorize$/.test(token.name || '')) {
+        if (token.closing) {
+          const index = stack.findLastIndex((s) => s.kind === 'authorize');
+          if (index >= 0) stack.splice(index);
+        } else if (!token.selfClosing) {
+          const a = attributes(token.text),
+            any = a.ifanygranted ?? a.ifAnyGranted,
+            none = a.ifnotgranted ?? a.ifNotGranted,
+            every = a.ifallgranted ?? a.ifAllGranted;
+          const access =
+            a.access ??
+            any ??
+            (none ? `!hasAnyRole('${none.split(/\s*,\s*/).join("','")}')` : undefined) ??
+            every
+              ?.split(/\s*,\s*/)
+              .map((r) => `hasRole('${r}')`)
+              .join(' and ');
+          stack.push({ kind: 'authorize', access });
+        }
         return '';
       }
       // Struts logic tags stay as written; they only tell their content's page state (ADR 0181).
@@ -273,11 +306,22 @@ export function annotateConditions(source, truth = () => undefined) {
       }
       if (stack.some((s) => s.decision === false)) return '';
       if (!token.name || token.closing) return token.text;
-      const text = removeReserved(token.text, [
+      const access = stack.filter((s) => s.access).map((s) => s.access);
+      const plain = removeReserved(token.text, [
         'data-st-conditional',
         'data-st-condition',
         'data-st-state',
+        'data-st-role-access',
+        'data-st-alternative',
+        'data-st-alternative-off',
       ]);
+      const other = stack.find((s) => s.other)?.other,
+        instead = stack.find((s) => s.instead)?.instead;
+      const text = add(plain, {
+        ...(access.length ? { 'data-st-role-access': JSON.stringify(access) } : {}),
+        ...(other || instead ? { 'data-st-alternative': other || instead } : {}),
+        ...(other ? { 'data-st-alternative-off': '' } : {}),
+      });
       const conditions = stack
         .filter((s) => s.condition && s.decision === undefined)
         .map((s) => s.condition);
@@ -430,12 +474,32 @@ export function convertControls(source) {
       if (!t.name || !['html', 'form'].includes(t.name.split(':')[0])) return t.text;
       const name = t.name.split(':')[1],
         tag = controls[name];
+      if (t.name === 'form:errors' && !t.closing) {
+        // Where a rejected field's message goes; the report fills it for that outcome (ADR 0194).
+        const a = attributes(t.text);
+        const slot = add('<span>', {
+          'data-st-error-for': a.path || '*',
+          ...(a.cssclass || a.cssClass ? { class: a.cssclass || a.cssClass } : {}),
+          ...(a.id ? { id: a.id } : {}),
+          hidden: '',
+        });
+        return t.selfClosing ? slot + '</span>' : slot;
+      }
+      if (t.name === 'form:errors') return '</span>';
       if (!tag) return t.text;
+      if (t.name === 'form:options' && !t.closing) {
+        // The list is only known at run time: distinct sample choices, so a choice has a value.
+        return (
+          [1, 2, 3].map((n) => `<option value="示例 ${n}">示例 ${n}</option>`).join('') +
+          (t.selfClosing ? '' : '<option hidden>')
+        );
+      }
       if (t.closing) return ['input', 'img'].includes(tag) ? '' : `</${tag}>`;
       let text = t.text
         .replace(new RegExp(`^<\\s*${t.name}`), `<${tag}`)
         .replace(/\b(?:path|property)\s*=/g, 'name=')
-        .replace(/\bstyleClass\s*=/gi, 'class=')
+        .replace(/\b(?:styleClass|cssClass)\s*=/gi, 'class=')
+        .replace(/\bcssStyle\s*=/gi, 'style=')
         .replace(/\bstyleId\s*=/gi, 'id=');
       const a = attributes(t.text);
       if (name === 'form' && !('method' in a)) text = add(text, { method: 'post' });
@@ -450,17 +514,68 @@ export function convertControls(source) {
         reset: 'reset',
       };
       if (types[name]) text = add(text, { type: types[name] });
+      // The server may fill a bound field, so an empty one here does not mean it starts blank.
+      if (t.name.startsWith('form:') && ['input', 'textarea', 'select'].includes(tag))
+        text = add(text, { 'data-st-bound': '' });
       if (t.selfClosing && !['input', 'img'].includes(tag))
         text = text.replace(
           /\/\s*>$/,
-          `>${name === 'button' ? escape(a.value ?? '') : name === 'option' ? escape(a.label ?? a.value ?? '') : ''}</${tag}>`,
+          `>${name === 'button' ? escape(a.value ?? '') : name === 'option' ? escape(a.label ?? a.value ?? '').replaceAll('&#36;', '$') : ''}</${tag}>`,
         );
       return text;
     })
     .join('');
 }
 
-export { attributes as markupAttributes };
+/**
+ * Marks what a page says about an outcome (ADR 0194): the printed value of a message attribute, and
+ * the content shown only when that attribute is set.
+ */
+export function annotateMessages(source, keys) {
+  if (!keys.size) return source;
+  const closed = new Set(['title', 'option', 'textarea', 'script', 'style']);
+  let inside = null;
+  const slot = (key, text) => `<span data-st-model-key="${key}">${text}</span>`;
+  return markupTokens(source)
+    .map((t) => {
+      if (!t.name)
+        return inside
+          ? t.text
+          : t.text.replace(/\$\{\s*([A-Za-z_]\w*)\s*}/g, (raw, key) =>
+              keys.has(key) ? slot(key, raw) : raw,
+            );
+      if (closed.has(t.name) && !t.selfClosing) inside = t.closing ? null : t.name;
+      if (inside || t.closing) return t.text;
+      const a = attributes(t.text);
+      const printed =
+        t.name === 'c:out' && t.selfClosing
+          ? /^\$\{\s*([A-Za-z_]\w*)\s*}$/.exec(a.value || '')?.[1]
+          : null;
+      if (printed && keys.has(printed)) return slot(printed, t.text);
+      if (!a['data-st-condition']) return t.text;
+      let conditions;
+      try {
+        conditions = JSON.parse(
+          a['data-st-condition']
+            .replaceAll('&quot;', '"')
+            .replaceAll('&#39;', "'")
+            .replaceAll('&#36;', '$')
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&amp;', '&'),
+        );
+      } catch {
+        return t.text;
+      }
+      const key = conditions
+        .map((c) => /^\$\{\s*(?:not\s+|!\s*)empty\s+([A-Za-z_]\w*)\s*}$/.exec(c)?.[1])
+        .find((k) => keys.has(k));
+      return key ? add(t.text, { 'data-st-message-if': key }) : t.text;
+    })
+    .join('');
+}
+
+export { attributes as markupAttributes, add as addMarkupAttributes };
 function attributeSpans(text) {
   const spans = [];
   let i = /^<\s*[^\s/>]+/.exec(text)?.[0].length || 0;

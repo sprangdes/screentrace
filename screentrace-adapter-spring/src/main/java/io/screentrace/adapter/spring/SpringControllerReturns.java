@@ -257,7 +257,8 @@ final class SpringControllerReturns {
         .isPresent()) return null;
     if (!(method.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner))
       return null;
-    if (!owner.getExtendedTypes().isEmpty() || !owner.getImplementedTypes().isEmpty()) return null;
+    // A private method cannot be overridden, so a shared base controller does not change which body
+    // runs; targets reached through a helper stay INFERRED (ADR 0192).
     var overloads = owner.getMethodsByName(call.getNameAsString());
     if (overloads.size() != 1) return null;
     var helper = overloads.get(0);

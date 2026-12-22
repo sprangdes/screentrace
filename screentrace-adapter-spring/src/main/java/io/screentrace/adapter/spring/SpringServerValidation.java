@@ -311,7 +311,9 @@ final class SpringServerValidation {
             a,
             type.unit(),
             "javax.validation.constraints." + name,
-            "jakarta.validation.constraints." + name)) return;
+            "jakarta.validation.constraints." + name,
+            // Bean Validation 1.x projects take these from Hibernate Validator.
+            "org.hibernate.validator.constraints." + name)) return;
     Map<String, String> parameters = new TreeMap<>();
     if (a.isSingleMemberAnnotationExpr())
       parameters.put("value", literal(a.asSingleMemberAnnotationExpr().getMemberValue()));

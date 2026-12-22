@@ -206,6 +206,9 @@ public final class MarkupGraphContribution {
               .contains(interaction.type())) {
         String trigger = interaction.componentId();
         if (navigating.contains(trigger)) continue;
+        // `href="javascript:…"` names no destination; its script's own behaviors say what it does.
+        if (interaction.originalExpression() != null
+            && interaction.originalExpression().stripLeading().startsWith("javascript:")) continue;
         BehaviorType type =
             interaction.type() == JspAnalysis.InteractionType.FORM_SUBMIT
                 ? BehaviorType.SUBMIT_FORM
