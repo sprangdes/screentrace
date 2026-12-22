@@ -227,6 +227,24 @@ export function projectSimulationData(payload: Payload, id: string, doc: Documen
     } else node.textContent = value;
   }
   const feedback = modelFeedback.get(payload)?.get(id);
+  // Content shown only with a handler's message appears with that outcome (ADR 0193).
+  for (const node of doc.querySelectorAll<HTMLElement>('[data-st-message-if]')) {
+    const shown = !!feedback?.[node.dataset.stMessageIf!];
+    if (shown) node.removeAttribute('data-st-state');
+    else if (!node.dataset.stState) node.style.setProperty('display', 'none', 'important');
+  }
+  for (const node of doc.querySelectorAll<HTMLElement>('[data-st-error-path]')) {
+    const path = node.dataset.stErrorPath!;
+    const text =
+      path === '*'
+        ? Object.entries(feedback || {})
+            .filter(([key]) => key.startsWith('#'))
+            .map(([, value]) => value)
+            .join('；')
+        : feedback?.['#' + path];
+    node.hidden = !text;
+    if (text) node.textContent = text;
+  }
   for (const node of doc.querySelectorAll<HTMLElement>('[data-st-model-if]')) {
     const key = node.dataset.stModelIf!;
     node.hidden = !feedback || !Object.hasOwn(feedback, key) || !feedback[key];

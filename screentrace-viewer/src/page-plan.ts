@@ -576,6 +576,8 @@ export class PlanRun {
     if (kind === 'prop' && name === 'checked') return node.checked;
     if (kind === 'prop' && ['disabled', 'readonly', 'hidden'].includes(name)) return node.hasAttribute(name);
     if (kind === 'prop' && name === 'tagName') return node.tagName;
+    if (name === 'href' && node.hasAttribute('data-st-anchor'))
+      return node.getAttribute('data-st-anchor');
     return node.getAttribute('data-st-plan-' + name) ?? node.getAttribute(name);
   }
 }

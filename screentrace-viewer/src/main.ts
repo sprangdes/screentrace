@@ -1,5 +1,5 @@
 import { projectSimulationData } from './simulation-data';
-import { attachSimulation } from './simulation-ui';
+import { attachSimulation, outcomeButtons, OutcomeChoice } from './simulation-ui';
 import { setJourney } from './simulation';
 import { applyJourney, resetJourney, restoreInputs, snapshotInputs } from './journey-data';
 import { inertDocument } from './inert-document';
@@ -1615,13 +1615,27 @@ try {
         const saved = arrival === 'history' ? history.current?.inputs : undefined;
         if (saved) restoreInputs(doc, saved);
         fillPageStates(doc);
+        const nothing = searched && doc.querySelector('[data-st-state="empty"]');
+        searched = false;
+        if (nothing) {
+          const [button] = outcomeButtons([
+            {
+              label: (nothing.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) || '查無資料',
+              run: () =>
+                pageStates.querySelector<HTMLButtonElement>('[data-page-state="empty"]')?.click(),
+            },
+          ]);
+          button.dataset.outcome = 'empty';
+          viewer?.querySelector('.prototype-status')?.append(button);
+        }
         decorate(doc, id);
         selectFromPreview(doc, id);
         preview.setAttribute('aria-busy', 'false');
         shown();
         doc.addEventListener('keydown', onKey);
         simulation = attachSimulation(payload, id, own, viewer!, {
-          focus: (target, notice) => openScreen(target, { notice, refresh: true, simulated: true }),
+          focus: (target, notice, outcomes, searched) =>
+            openScreen(target, { notice, outcomes, searched, refresh: true, simulated: true }),
           api: (target) => showApi(target),
           thumbnail,
           html: previewHtml,
@@ -1659,11 +1673,11 @@ try {
       host.replaceChildren(viewer);
       placeControls();
       // A simulated click that requested APIs on the way here says so on the screen it arrived at.
-      if (pendingNotice) {
-        const status = viewer.querySelector('.prototype-status');
-        if (status) status.textContent = pendingNotice;
-        pendingNotice = undefined;
-      }
+      const status = viewer.querySelector('.prototype-status');
+      if (pendingNotice && status) status.textContent = pendingNotice;
+      if (pendingOutcomes.length) status?.append(...outcomeButtons(pendingOutcomes));
+      pendingNotice = undefined;
+      pendingOutcomes = [];
     });
   const highlightTriggers = (triggers: string[] | undefined) => {
     const doc = frame?.contentDocument;
@@ -1917,6 +1931,8 @@ try {
   };
 
   let pendingNotice: string | undefined;
+  let pendingOutcomes: OutcomeChoice[] = [],
+    searched = false;
   // How the shown screen was reached: by a simulated action, by the history buttons, or directly.
   let arrival: 'simulated' | 'history' | 'direct' = 'direct';
   const rememberInputs = () => {
@@ -1930,6 +1946,9 @@ try {
       component?: string;
       push?: boolean;
       notice?: string;
+      outcomes?: OutcomeChoice[];
+      /** Reached by a query form: the page's empty result can be chosen. */
+      searched?: boolean;
       refresh?: boolean;
       simulated?: boolean;
     } = {},
@@ -1939,7 +1958,9 @@ try {
     if (options.push !== false) rememberInputs();
     if (arrival === 'direct') resetJourney();
     pendingNotice = options.notice;
-    if (pendingNotice && current === id && viewer) {
+    pendingOutcomes = options.outcomes || [];
+    searched = !!options.searched;
+    if (pendingNotice && current === id && viewer && !refreshing) {
       const status = viewer.querySelector('.prototype-status');
       if (status) status.textContent = pendingNotice;
       pendingNotice = undefined;

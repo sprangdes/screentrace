@@ -25,6 +25,8 @@ export type SimulationReason =
 export interface Effect {
   inputProjection?: Record<string, string>;
   feedback?: Record<string, string>;
+  /** What the same request can answer instead: validation and business errors (ADR 0193). */
+  alternatives?: Effect[];
   dataAction?: DataAction;
   checks?: {
     kind: 'required' | 'selection';
@@ -354,7 +356,99 @@ export function staticAction(b: Behavior): Effect | undefined {
       } catch {}
   return undefined;
 }
+interface PageOutcome {
+  model?: Record<string, string>;
+  fields?: Record<string, string>;
+  when?: string;
+  main?: boolean;
+  to: string[];
+}
+function pageOutcomes(payload: Payload, endpoint: string): PageOutcome[] {
+  const handlers = (payload.graph.relationships || [])
+    .filter((e) => e.type === 'HANDLED_BY' && e.from === endpoint)
+    .map((e) => e.to);
+  return payload.graph.nodes
+    .filter((n) => handlers.includes(n.id) && n.attributes.pageOutcomes)
+    .flatMap((n) => {
+      try {
+        const raw = JSON.parse(n.attributes.pageOutcomes);
+        return Array.isArray(raw) ? raw.slice(0, 16) : [];
+      } catch {
+        return [];
+      }
+    });
+}
+/** The texts of an outcome; field messages are keyed `#field`. */
+function outcomeFeedback(outcome: PageOutcome): Record<string, string> {
+  const values: Record<string, string> = Object.create(null);
+  for (const [key, value] of Object.entries(outcome.model || {}))
+    if (/^[A-Za-z_]\w*$/.test(key) && typeof value === 'string') values[key] = value;
+  for (const [key, value] of Object.entries(outcome.fields || {}))
+    if (typeof value === 'string') values['#' + key] = value;
+  return values;
+}
+/** Adds what else the request can answer to its result, and the normal result's own message. */
+function withOutcomes(payload: Payload, endpoint: string, result: Effect): Effect {
+  const known = pageOutcomes(payload, endpoint);
+  if (!known.length) return result;
+  const titles = new Map(payload.graph.nodes.map((n) => [n.id, n.name]));
+  const others = known
+    .filter((o) => !o.main)
+    .flatMap((o) =>
+      o.to.flatMap((to) =>
+        screens(payload, to, []).filter((s) => s.kind === 'navigate' && s.targetId),
+      ).slice(0, 1).map((target): Effect => {
+        const feedback = outcomeFeedback(o),
+          text = [...new Set(Object.values(feedback))].slice(0, 3).join('；');
+        return {
+          kind: 'navigate',
+          targetId: target.targetId,
+          label: `${titles.get(target.targetId!) || target.label}：${text}`,
+          message: o.fields ? `輸入檢核未通過：${text}` : text,
+          feedback,
+          when: undefined,
+          expression: o.when,
+          resolution: 'INFERRED',
+        };
+      }),
+    );
+  const attach = (item: Effect): Effect => {
+    if (item.kind !== 'navigate') return item;
+    const main = known.find(
+      (o) => o.main && o.to.some((to) => to === item.targetId || sameFamily(payload, to, item.targetId)),
+    );
+    const feedback = main && { ...outcomeFeedback(main), ...item.feedback };
+    return {
+      ...item,
+      ...(feedback
+        ? { feedback, message: item.message || Object.values(feedback).join('；') }
+        : {}),
+      alternatives: others,
+    };
+  };
+  return result.kind === 'navigate'
+    ? attach(result)
+    : ['form', 'choices'].includes(result.kind)
+      ? { ...result, choices: result.choices?.map(attach) }
+      : result;
+}
+function sameFamily(payload: Payload, a?: string, b?: string): boolean {
+  const base = (id?: string) =>
+    payload.graph.nodes.find((n) => n.id === id)?.attributes.stateVariantOf || id;
+  return base(a) === base(b);
+}
 function effect(
+  payload: Payload,
+  b: Behavior,
+  targetId: string,
+  intent: Intent,
+  resolution: string,
+): Effect {
+  return ['NAVIGATE', 'SUBMIT_FORM'].includes(b.type)
+    ? withOutcomes(payload, targetId, requestEffect(payload, b, targetId, intent, resolution))
+    : requestEffect(payload, b, targetId, intent, resolution);
+}
+function requestEffect(
   payload: Payload,
   b: Behavior,
   targetId: string,

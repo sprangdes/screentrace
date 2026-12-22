@@ -430,7 +430,27 @@ export function convertControls(source) {
       if (!t.name || !['html', 'form'].includes(t.name.split(':')[0])) return t.text;
       const name = t.name.split(':')[1],
         tag = controls[name];
+      if (t.name === 'form:errors' && !t.closing) {
+        // Where a rejected field's message goes; the report fills it for that outcome (ADR 0193).
+        const a = attributes(t.text);
+        const slot =
+          add('<span>', {
+            'data-st-error-path': a.path || '*',
+            ...(a.cssclass || a.cssClass ? { class: a.cssclass || a.cssClass } : {}),
+            ...(a.id ? { id: a.id } : {}),
+            hidden: '',
+          });
+        return t.selfClosing ? slot + '</span>' : slot;
+      }
+      if (t.name === 'form:errors') return '</span>';
       if (!tag) return t.text;
+      if (t.name === 'form:options' && !t.closing) {
+        // The list is only known at run time: distinct sample choices, so a choice has a value.
+        return (
+          [1, 2, 3].map((n) => `<option value="示例 ${n}">示例 ${n}</option>`).join('') +
+          (t.selfClosing ? '' : '<option hidden>')
+        );
+      }
       if (t.closing) return ['input', 'img'].includes(tag) ? '' : `</${tag}>`;
       let text = t.text
         .replace(new RegExp(`^<\\s*${t.name}`), `<${tag}`)
@@ -456,6 +476,46 @@ export function convertControls(source) {
           `>${name === 'button' ? escape(a.value ?? '') : name === 'option' ? escape(a.label ?? a.value ?? '') : ''}</${tag}>`,
         );
       return text;
+    })
+    .join('');
+}
+
+/**
+ * Marks what a page says about an outcome (ADR 0193): the printed value of a message attribute, and
+ * the content shown only when that attribute is set.
+ */
+export function annotateMessages(source, keys) {
+  if (!keys.size) return source;
+  const closed = new Set(['title', 'option', 'textarea', 'script', 'style']);
+  let inside = null;
+  const slot = (key, text) => `<span data-st-model-key="${key}">${text}</span>`;
+  return markupTokens(source)
+    .map((t) => {
+      if (!t.name)
+        return inside
+          ? t.text
+          : t.text.replace(/\$\{\s*([A-Za-z_]\w*)\s*}/g, (raw, key) =>
+              keys.has(key) ? slot(key, raw) : raw,
+            );
+      if (closed.has(t.name) && !t.selfClosing) inside = t.closing ? null : t.name;
+      if (inside || t.closing) return t.text;
+      const a = attributes(t.text);
+      const printed =
+        t.name === 'c:out' && t.selfClosing
+          ? /^\$\{\s*([A-Za-z_]\w*)\s*}$/.exec(a.value || '')?.[1]
+          : null;
+      if (printed && keys.has(printed)) return slot(printed, t.text);
+      if (!a['data-st-condition']) return t.text;
+      let conditions = [];
+      try {
+        conditions = JSON.parse(a['data-st-condition']);
+      } catch {
+        return t.text;
+      }
+      const key = conditions
+        .map((c) => /^\$\{\s*(?:not\s+|!\s*)empty\s+([A-Za-z_]\w*)\s*}$/.exec(c)?.[1])
+        .find((k) => keys.has(k));
+      return key ? add(t.text, { 'data-st-message-if': key }) : t.text;
     })
     .join('');
 }

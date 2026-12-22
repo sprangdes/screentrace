@@ -121,7 +121,7 @@ final class SpringThrownMessages {
   }
 
   /** Written text; a run-time part inside a longer text is shown as an ellipsis. */
-  private static String literal(Expression expression) {
+  static String literal(Expression expression) {
     if (expression.isStringLiteralExpr()) return expression.asStringLiteralExpr().asString();
     if (expression.isBinaryExpr()
         && expression.asBinaryExpr().getOperator() == BinaryExpr.Operator.PLUS) {

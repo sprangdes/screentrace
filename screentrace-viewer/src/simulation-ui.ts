@@ -150,8 +150,41 @@ const scripted = (payload: Payload, id: string, node: Element) =>
 
 export const unknownDestination = '無法確定前往哪個畫面';
 
+export interface OutcomeChoice {
+  label: string;
+  run: () => void;
+}
+/** Buttons for the results a simulated request did not take. */
+export function outcomeButtons(outcomes: OutcomeChoice[]): HTMLElement[] {
+  return outcomes.slice(0, 8).map((outcome) => {
+    const button = element('button', `改看：${outcome.label}`, 'link-row inline');
+    button.type = 'button';
+    button.dataset.outcome = 'page';
+    button.onclick = outcome.run;
+    return button;
+  });
+}
+/** Whether a written request check holds for the submitted values; undefined when not known. */
+function requestHolds(when: string | undefined, form: HTMLFormElement | null, node: Element) {
+  const match =
+    /^(!\()?"([^"]*)"\.equals\((\w+)\)\)?$/.exec(when || '') ||
+    /^(!\()?(\w+)\.equals\("([^"]*)"\)\)?$/.exec(when || '');
+  if (!match || !form) return undefined;
+  const reversed = when!.replace(/^!\(/, '').startsWith('"');
+  const [name, literal] = reversed ? [match[3], match[2]] : [match[2], match[3]];
+  const controls = Array.from(form.elements).filter(
+    (e) =>
+      e.getAttribute('name') === name &&
+      !e.hasAttribute('disabled') &&
+      (!submitControl(e) || e === node),
+  ) as HTMLInputElement[];
+  if (controls.length !== 1) return undefined;
+  return (controls[0].value === literal) !== !!match[1];
+}
+
 export interface SimulationOptions {
-  focus: (id: string, notice?: string) => void;
+  /** Opens a screen; `outcomes` are the request's other results, offered in the status bar. */
+  focus: (id: string, notice?: string, outcomes?: OutcomeChoice[], searched?: boolean) => void;
   api: (id: string) => void;
   thumbnail: (id: string) => string | undefined;
   /** Preview markup of a screen, for the windows and fragments a page opens. */
@@ -578,6 +611,7 @@ export function attachSimulation(
   doc.addEventListener('change', (event) => {
     if ((event.target as Element | null)?.matches?.('input[type="checkbox"]')) clearRequired();
   });
+  let submittedBy: Element | undefined;
   const render = (effect: Effect, record: ElementRecord | undefined, node: Element) => {
     status.replaceChildren();
     if (effect.kind === 'invalid') {
@@ -690,6 +724,38 @@ export function attachSimulation(
       }
     }
     if (effect.kind === 'navigate' && effect.targetId) {
+      const destination = effect.targetId;
+      const sender = submitControl(node)
+        ? (node as HTMLButtonElement).form
+        : node.localName === 'form'
+          ? (node as HTMLFormElement)
+          : null;
+      const chosen =
+        !effect.feedback &&
+        effect.alternatives?.find((a) => requestHolds(a.expression, sender, submittedBy ?? node));
+      if (chosen && chosen.targetId === effect.targetId)
+        effect = {
+          ...effect,
+          feedback: chosen.feedback,
+          message: chosen.message,
+          alternatives: effect.alternatives!.filter((a) => a !== chosen),
+        };
+      const taken = effect;
+      const outcomes = (effect.alternatives || []).map((other) => ({
+        label: other.message || other.label || '',
+        run: () =>
+          render(
+            {
+              ...other,
+              alternatives: [
+                { ...taken, alternatives: undefined, message: taken.message || '正常結果' },
+                ...taken.alternatives!.filter((a) => a !== other),
+              ],
+            },
+            record,
+            node,
+          ),
+      }));
       let dataNotice: string | undefined;
       if (effect.dataAction && !applyDataAction(payload, effect.dataAction, node)) {
         if (
@@ -709,16 +775,18 @@ export function attachSimulation(
             ? (node as HTMLButtonElement).form
             : null;
       if (submitted) rememberSubmission(submitted);
-      setModelFeedback(payload, effect.targetId, effect.feedback ?? {});
-      setSubmittedValues(payload, effect.targetId, effect.inputProjection ?? {}, node);
+      setModelFeedback(payload, destination, effect.feedback ?? {});
+      setSubmittedValues(payload, destination, effect.inputProjection ?? {}, node);
       options.focus(
-        effect.targetId,
+        destination,
         dataNotice ||
           (effect.message
             ? `模擬結果：${effect.message}`
             : effect.inputProjection
               ? '已回放提交欄位；其他資料為來源範例'
               : undefined),
+        outcomes,
+        !!sender && sender.getAttribute('method')?.toLowerCase() !== 'post',
       );
       return;
     }
@@ -833,6 +901,7 @@ export function attachSimulation(
       undefined,
       planned || (!!submitter && plansFor(payload, id, submitter, 'click').length > 0),
     );
+    submittedBy = submitter ?? undefined;
     render(result.effect, result.record, submitter || form);
   };
   doc.addEventListener(

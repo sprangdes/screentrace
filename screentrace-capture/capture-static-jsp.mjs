@@ -22,6 +22,7 @@ import {
 } from './capture-pool.mjs';
 import {
   annotateConditions,
+  annotateMessages,
   annotateSource,
   convertControls,
   expressionList,
@@ -76,6 +77,18 @@ const styleCapture = {
   defaults: {},
   diagnostics: [],
 };
+/** Model and flash attributes that carry a handler's message (ADR 0193). */
+const messageKeys = new Set(
+  graph.nodes.flatMap((node) => {
+    try {
+      return JSON.parse(node.attributes?.pageOutcomes || '[]').flatMap((o) =>
+        Object.keys(o.model || {}),
+      );
+    } catch {
+      return [];
+    }
+  }),
+);
 const endpointByPath = new Map(
   graph.nodes
     .filter((node) => node.type === 'ENDPOINT')
@@ -1228,10 +1241,13 @@ async function renderJsp(screen) {
     const sampleGuards = new Set();
     source = sampleFilteredRows(source, screen, sampleGuards);
     source = convertControls(
-      annotateConditions(source, (guard) =>
-        sampleGuards.has(guard)
-          ? true
-          : jspBoolean(guard.replace(/^\$\{(.*)}$/, '$1').trim(), modelFacts, !!stateField),
+      annotateMessages(
+        annotateConditions(source, (guard) =>
+          sampleGuards.has(guard)
+            ? true
+            : jspBoolean(guard.replace(/^\$\{(.*)}$/, '$1').trim(), modelFacts, !!stateField),
+        ),
+        messageKeys,
       ),
     );
     source = source.replace(/<%(?!@|--)[\s\S]*?%>/g, '示例值');

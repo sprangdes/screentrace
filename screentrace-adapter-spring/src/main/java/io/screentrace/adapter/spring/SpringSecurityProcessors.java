@@ -210,7 +210,7 @@ final class SpringSecurityProcessors {
                       proof));
           }
       }
-    xmlNamespace(graph, inventory, nodes, edges, diagnostics);
+    xmlNamespace(graph, inventory, types, nodes, edges, diagnostics);
     return new ApplicationGraph(
         graph.application(),
         List.copyOf(nodes.values()),
@@ -232,6 +232,7 @@ final class SpringSecurityProcessors {
   private static void xmlNamespace(
       ApplicationGraph graph,
       ProjectInventory inventory,
+      List<Type> types,
       Map<String, GraphNode> nodes,
       Map<String, Relationship> edges,
       List<Diagnostic> diagnostics) {
@@ -258,7 +259,18 @@ final class SpringSecurityProcessors {
               graph,
               true,
               tag.attribute("login-processing-url"),
-              tag.attribute("default-target-url"),
+              target(
+                  tag.attribute("default-target-url"),
+                  tag.attribute("authentication-success-handler-ref"),
+                  "onAuthenticationSuccess",
+                  text,
+                  types),
+              target(
+                  tag.attribute("authentication-failure-url"),
+                  tag.attribute("authentication-failure-handler-ref"),
+                  "onAuthenticationFailure",
+                  text,
+                  types),
               new SourceLocation(relative, tag.line()),
               version,
               nodes,
@@ -269,7 +281,13 @@ final class SpringSecurityProcessors {
               graph,
               false,
               tag.attribute("logout-url"),
-              tag.attribute("logout-success-url"),
+              target(
+                  tag.attribute("logout-success-url"),
+                  tag.attribute("success-handler-ref"),
+                  "onLogoutSuccess",
+                  text,
+                  types),
+              null,
               new SourceLocation(relative, tag.line()),
               version,
               nodes,
@@ -279,11 +297,62 @@ final class SpringSecurityProcessors {
     }
   }
 
+  /** The configured result URL, or the one redirect a configured handler class writes. */
+  private static String target(
+      String url, String reference, String method, String xml, List<Type> types) {
+    if (url != null || reference == null || !reference.matches("[\\w.-]+")) return url;
+    var bean =
+        java.util.regex.Pattern.compile(
+                "<(?:[\\w-]+:)?bean\\b(?=[^>]*\\bid\\s*=\\s*[\"']"
+                    + java.util.regex.Pattern.quote(reference)
+                    + "[\"'])[^>]*\\bclass\\s*=\\s*[\"']([\\w.$]+)[\"']")
+            .matcher(xml);
+    String declared = bean.find() ? bean.group(1).replaceFirst("^.*\\.", "") : null;
+    var found = types.stream().filter(t -> declares(t.node, reference, declared)).toList();
+    if (found.size() != 1) return null;
+    var methods = found.get(0).node.getMethodsByName(method);
+    if (methods.size() != 1) return null;
+    Set<String> paths = new TreeSet<>();
+    for (var call : methods.get(0).findAll(MethodCallExpr.class))
+      if (call.getNameAsString().equals("sendRedirect") && call.getArguments().size() == 1)
+        paths.add(Objects.toString(redirectPath(call.getArgument(0)), ""));
+    String path = paths.size() == 1 ? paths.iterator().next() : "";
+    return path.startsWith("/") && !path.startsWith("//") && !path.contains("..") ? path : null;
+  }
+
+  private static boolean declares(
+      ClassOrInterfaceDeclaration type, String reference, String declared) {
+    if (declared != null) return type.getNameAsString().equals(declared);
+    for (var annotation : type.getAnnotations())
+      if (Set.of("Component", "Service", "Named").contains(annotation.getName().getIdentifier())) {
+        var name = annotation.findFirst(StringLiteralExpr.class);
+        if (name.isPresent()) return name.get().asString().equals(reference);
+        String own = type.getNameAsString();
+        return reference.equals(Character.toLowerCase(own.charAt(0)) + own.substring(1));
+      }
+    return false;
+  }
+
+  /** The written path; the context path is left out and a run-time query value becomes `…`. */
+  private static String redirectPath(Expression expression) {
+    while (expression.isEnclosedExpr()) expression = expression.asEnclosedExpr().getInner();
+    if (expression.isStringLiteralExpr()) return expression.asStringLiteralExpr().asString();
+    if (expression.isBinaryExpr()
+        && expression.asBinaryExpr().getOperator() == BinaryExpr.Operator.PLUS) {
+      String left = redirectPath(expression.asBinaryExpr().getLeft()),
+          right = redirectPath(expression.asBinaryExpr().getRight());
+      return left == null || right == null ? null : left + right;
+    }
+    if (expression.toString().endsWith(".getContextPath()")) return "";
+    return "…";
+  }
+
   private static void xmlProcessor(
       ApplicationGraph graph,
       boolean login,
       String explicit,
       String target,
+      String failure,
       SourceLocation source,
       Optional<io.screentrace.scanner.BuildVersions.Declared> version,
       Map<String, GraphNode> nodes,
@@ -378,7 +447,10 @@ final class SpringSecurityProcessors {
             proof));
     var attrs = new TreeMap<String, String>();
     attrs.put("processor", login ? "authentication" : "logout");
-    if (login) attrs.put("unresolvedReturnCount", "1");
+    // With both results configured, no branch of the filter is left unknown (ADR 0193).
+    if (login && (target == null || failure == null)) attrs.put("unresolvedReturnCount", "1");
+    if (target != null) attrs.put("successUrl", target.trim());
+    if (failure != null) attrs.put("failureUrl", failure.trim());
     nodes.put(
         handler,
         new GraphNode(
