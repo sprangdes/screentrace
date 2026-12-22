@@ -701,6 +701,10 @@ export function attachSimulation(
       apply(effect);
       return;
     }
+    if (effect.kind === 'message' && effect.operation === 'download') {
+      say(effect.message || '下載檔案');
+      return;
+    }
     if (effect.kind === 'message') {
       message(effect.message || '');
       return;

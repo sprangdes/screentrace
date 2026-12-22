@@ -406,6 +406,13 @@ function outcomeFeedback(outcome: PageOutcome): Record<string, string> {
     if (typeof value === 'string') values['#' + key] = value;
   return values;
 }
+/** The file a request answers with (ADR 0193): "" when its name is not known, undefined when none. */
+function downloaded(payload: Payload, endpoint: string): string | undefined {
+  const handlers = (payload.graph.relationships || [])
+    .filter((e) => e.from === endpoint && e.type === 'HANDLED_BY')
+    .map((e) => payload.graph.nodes.find((n) => n.id === e.to)?.attributes.download);
+  return handlers.length === 1 ? handlers[0] : undefined;
+}
 /** Adds what else the request can answer to its result, and the normal result's own message. */
 function withOutcomes(payload: Payload, endpoint: string, result: Effect): Effect {
   const known = pageOutcomes(payload, endpoint);
@@ -516,6 +523,15 @@ function requestEffect(
       : unknown(b.expression, '彈窗內容無法從靜態分析重建');
   if (!['NAVIGATE', 'SUBMIT_FORM'].includes(b.type))
     return unknown(b.expression, '這個操作的結果取決於頁面腳本，靜態分析無法確認');
+  const file = downloaded(payload, targetId);
+  if (file !== undefined)
+    return {
+      kind: 'message',
+      operation: 'download',
+      message: `下載檔案${file ? `：${file}` : ''}（不會真的下載）`,
+      resolution,
+      evidence: b.evidence,
+    };
   const trigger = payload.graph.nodes.find((n) => n.id === b.triggerId);
   const transitions = jspTransitions(payload, b, targetId);
   const transitionNotice = transitions.length ? successNotice(payload, targetId) : undefined;
