@@ -50,8 +50,11 @@ final class SpringThrownMessages {
         var methods = type.getMethodsByName(node.attributes().getOrDefault("method", ""));
         if (methods.size() == 1) return methods.get(0);
         for (var method : methods)
-          if (method.getRange().filter(r -> r.begin.line <= node.source().line() && node.source().line() <= r.end.line).isPresent())
-            return method;
+          if (method
+              .getRange()
+              .filter(
+                  r -> r.begin.line <= node.source().line() && node.source().line() <= r.end.line)
+              .isPresent()) return method;
       }
     return null;
   }
@@ -184,7 +187,8 @@ final class SpringThrownMessages {
           owner.getExtendedTypes().isEmpty()
               ? List.<TypeDeclaration<?>>of()
               : types.getOrDefault(owner.getExtendedTypes(0).getNameAsString(), List.of());
-      owner = parent.size() == 1 && parent.get(0) instanceof ClassOrInterfaceDeclaration c ? c : null;
+      owner =
+          parent.size() == 1 && parent.get(0) instanceof ClassOrInterfaceDeclaration c ? c : null;
     }
     return types.containsKey(name) ? name : null;
   }

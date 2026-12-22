@@ -70,11 +70,15 @@ function responses(payload: Payload, endpoint: string): ResponseOutcome[] | unde
 /** Shows request values the reply repeats, e.g. `{username}`, as the simulated request sent them. */
 function requested(value: unknown, endpoint: { attributes: Record<string, string> }, url: string) {
   const names = (endpoint.attributes.path || '').split('/'),
-    parts = url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '').replace(/[?#].*$/, '').split('/');
+    parts = url
+      .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '')
+      .replace(/[?#].*$/, '')
+      .split('/');
   const known = new Map<string, string>();
   names.forEach((name, i) => {
     const key = /^\{([^}:]+)/.exec(name)?.[1];
-    if (key && parts[i]) known.set(key, decodeURIComponent(parts[i].replace(/%(?![0-9a-f]{2})/gi, '%25')));
+    if (key && parts[i])
+      known.set(key, decodeURIComponent(parts[i].replace(/%(?![0-9a-f]{2})/gi, '%25')));
   });
   const fill = (v: unknown): unknown =>
     typeof v === 'string'
@@ -141,7 +145,11 @@ export function planRunner(around: PlanSurroundings) {
         return button;
       };
       if (confirm) add('取消', false, 'simulation-confirm-cancel');
-      const accept = add('確定', true, confirm ? 'simulation-confirm-accept' : 'simulation-alert-close');
+      const accept = add(
+        '確定',
+        true,
+        confirm ? 'simulation-confirm-accept' : 'simulation-alert-close',
+      );
       modal.append(body, buttons);
       backdrop.append(modal);
       doc.body.append(backdrop);
@@ -252,7 +260,9 @@ export function planRunner(around: PlanSurroundings) {
     alternative: (label, run) => alternatives.push({ label, run }),
     fire: async (node, event) => {
       if (event === 'click') (node as HTMLElement).click?.();
-      else for (const { plan, samples } of plansFor(payload, id, node, event)) await run.run(plan, node, samples);
+      else
+        for (const { plan, samples } of plansFor(payload, id, node, event))
+          await run.run(plan, node, samples);
     },
   };
   const run = new PlanRun(host);
@@ -271,7 +281,9 @@ export function planRunner(around: PlanSurroundings) {
         void begin(async () => {
           await other.run();
           // The results not taken stay available.
-          alternatives.push(...offered.filter((o) => o !== other && !alternatives.some((a) => a.label === o.label)));
+          alternatives.push(
+            ...offered.filter((o) => o !== other && !alternatives.some((a) => a.label === o.label)),
+          );
           return true;
         });
       parts.push(button);

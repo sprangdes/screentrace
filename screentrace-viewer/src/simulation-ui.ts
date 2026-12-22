@@ -903,7 +903,8 @@ export function attachSimulation(
       const result = simulateElement(payload, id, form, dialogIds, undefined, undefined, true);
       render(result.effect, result.record, form);
     },
-    say: (parts) => status.replaceChildren(...parts.map((p) => (typeof p === 'string' ? element('span', p) : p))),
+    say: (parts) =>
+      status.replaceChildren(...parts.map((p) => (typeof p === 'string' ? element('span', p) : p))),
     html: options.html,
     openWindow,
     closeWindow: options.window?.close,

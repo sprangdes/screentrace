@@ -47,7 +47,9 @@ final class SpringRequestVariants {
   /** A test of a boolean model attribute: {@code ${creating ? …}}, {@code ${not creating}}. */
   private static Pattern flagTest(String name) {
     return Pattern.compile(
-        "\\$\\{\\s*(?:not\\s+|!\\s*)?" + Pattern.quote(name) + "\\s*(?:\\?|}|(?:and|or|&&|\\|\\|)\\s)");
+        "\\$\\{\\s*(?:not\\s+|!\\s*)?"
+            + Pattern.quote(name)
+            + "\\s*(?:\\?|}|(?:and|or|&&|\\|\\|)\\s)");
   }
 
   static ApplicationGraph enrich(
@@ -121,8 +123,7 @@ final class SpringRequestVariants {
       for (boolean empty : List.of(true, false)) {
         String id = empty ? screen.id() : variantId;
         var attributes = new TreeMap<>(screen.attributes());
-        attributes.put(
-            "stateVariant", key + (flag ? " = " + !empty : empty ? " 為空" : " 有值"));
+        attributes.put("stateVariant", key + (flag ? " = " + !empty : empty ? " 為空" : " 有值"));
         attributes.put("requestProperty", property);
         attributes.put(
             "requestFacts",

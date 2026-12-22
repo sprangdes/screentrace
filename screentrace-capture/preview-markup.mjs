@@ -477,13 +477,12 @@ export function convertControls(source) {
       if (t.name === 'form:errors' && !t.closing) {
         // Where a rejected field's message goes; the report fills it for that outcome (ADR 0193).
         const a = attributes(t.text);
-        const slot =
-          add('<span>', {
-            'data-st-error-path': a.path || '*',
-            ...(a.cssclass || a.cssClass ? { class: a.cssclass || a.cssClass } : {}),
-            ...(a.id ? { id: a.id } : {}),
-            hidden: '',
-          });
+        const slot = add('<span>', {
+          'data-st-error-for': a.path || '*',
+          ...(a.cssclass || a.cssClass ? { class: a.cssclass || a.cssClass } : {}),
+          ...(a.id ? { id: a.id } : {}),
+          hidden: '',
+        });
         return t.selfClosing ? slot + '</span>' : slot;
       }
       if (t.name === 'form:errors') return '</span>';
@@ -553,12 +552,13 @@ export function annotateMessages(source, keys) {
           : null;
       if (printed && keys.has(printed)) return slot(printed, t.text);
       if (!a['data-st-condition']) return t.text;
-      let conditions = [];
+      let conditions;
       try {
         conditions = JSON.parse(
           a['data-st-condition']
             .replaceAll('&quot;', '"')
             .replaceAll('&#39;', "'")
+            .replaceAll('&#36;', '$')
             .replaceAll('&lt;', '<')
             .replaceAll('&gt;', '>')
             .replaceAll('&amp;', '&'),

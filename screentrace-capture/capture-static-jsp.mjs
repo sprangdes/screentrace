@@ -36,7 +36,12 @@ import {
   deduplicateMappings,
   discoverSpringResourceMappings,
 } from './spring-resource-mappings.mjs';
-import { loadStrutsMessageCatalog, renderStrutsMessages, loadSpringMessageCatalog, renderSpringMessages } from './struts-messages.mjs';
+import {
+  loadStrutsMessageCatalog,
+  renderStrutsMessages,
+  loadSpringMessageCatalog,
+  renderSpringMessages,
+} from './struts-messages.mjs';
 import { loadStrutsMenus, expandStrutsMenus } from './struts-menu.mjs';
 import { renderUnsupportedJsfTags } from './unsupported-components.mjs';
 import { prepareReactPreview } from './react-preview.mjs';
@@ -1289,10 +1294,14 @@ async function renderJsp(screen) {
     source = contrastRows(sampleFilteredRows(source, screen, sampleGuards));
     source = convertControls(
       annotateMessages(
-        annotateConditions(source, (guard) =>
-          sampleGuards.has(guard)
-            ? true
-            : jspBoolean(guard.replace(/^\$\{(.*)}$/, '$1').trim(), modelFacts, !!stateField),
+        annotateConditions(
+          source,
+          (guard) =>
+            sampleGuards.has(guard)
+              ? true
+              : messageKeys.has(/^\$\{\s*(?:not\s+|!\s*)empty\s+(\w+)\s*}$/.exec(guard)?.[1])
+                ? undefined // Hidden until an outcome sets the message, in every state of the page.
+                : jspBoolean(guard.replace(/^\$\{(.*)}$/, '$1').trim(), modelFacts, !!stateField),
           (guard) => {
             const test = guard.replace(/^\$\{(.*)}$/, '$1').trim();
             return (

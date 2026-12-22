@@ -170,8 +170,7 @@ final class SpringPageOutcomes {
         var choice = value.asConditionalExpr();
         String yes = text(choice.getThenExpr()), no = text(choice.getElseExpr());
         String condition = choice.getCondition().toString();
-        if (yes != null)
-          result.add(entry(key, yes, condition, choice.getCondition(), false, to));
+        if (yes != null) result.add(entry(key, yes, condition, choice.getCondition(), false, to));
         if (no != null) result.add(entry(key, no, "!(" + condition + ")", null, false, to));
         continue;
       }
@@ -182,8 +181,7 @@ final class SpringPageOutcomes {
       }
       String text = text(value);
       if (text != null)
-        result.add(
-            entry(key, text, when, guard == null ? null : guard.getCondition(), plain, to));
+        result.add(entry(key, text, when, guard == null ? null : guard.getCondition(), plain, to));
     }
     return result;
   }
@@ -325,8 +323,7 @@ final class SpringPageOutcomes {
             if (method == null) continue;
             for (var entry : known.getOrDefault(edge.to(), List.of()))
               if (reads(entry.condition(), method, query))
-                result.add(
-                    new Entry(entry.model(), entry.fields(), "", null, !login, entry.to()));
+                result.add(new Entry(entry.model(), entry.fields(), "", null, !login, entry.to()));
           }
     return result;
   }

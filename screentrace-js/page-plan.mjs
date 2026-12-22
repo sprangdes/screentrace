@@ -68,7 +68,21 @@ const PURE_CALLS = {
   'Math.floor': 'floor',
   'Math.ceil': 'ceil',
 };
-const OPERATORS = new Set(['+', '-', '*', '/', '%', '==', '===', '!=', '!==', '<', '<=', '>', '>=']);
+const OPERATORS = new Set([
+  '+',
+  '-',
+  '*',
+  '/',
+  '%',
+  '==',
+  '===',
+  '!=',
+  '!==',
+  '<',
+  '<=',
+  '>',
+  '>=',
+]);
 const MAX_DEPTH = 14,
   MAX_NODES = 1500;
 
@@ -95,7 +109,11 @@ export function pagePlan(handler, { functions, global, code, params }) {
     operations = 0,
     unknowns = 0;
   const cut = (text) => (text.length > 160 ? text.slice(0, 157) + '…' : text);
-  const scope = (parent, source) => ({ parent, source: source ?? parent?.source, names: new Map() });
+  const scope = (parent, source) => ({
+    parent,
+    source: source ?? parent?.source,
+    names: new Map(),
+  });
   const find = (env, name) => {
     for (let at = env; at; at = at.parent) if (at.names.has(name)) return at.names.get(name);
     return undefined;
@@ -144,20 +162,36 @@ export function pagePlan(handler, { functions, global, code, params }) {
         const base = selection(node.object, env, out);
         if (!base) return null;
         const at = expression(node.property, env, out);
-        return { k: 'step', s: base, m: at.k === 'lit' && typeof at.v === 'string' ? 'field' : 'eq', a: at };
+        return {
+          k: 'step',
+          s: base,
+          m: at.k === 'lit' && typeof at.v === 'string' ? 'field' : 'eq',
+          a: at,
+        };
       }
-      if (node.object.type === 'Identifier' && node.object.name === 'document' && !find(env, 'document'))
-        return ['cookie', 'title', 'location', 'forms', 'URL', 'referrer'].includes(node.property.name)
+      if (
+        node.object.type === 'Identifier' &&
+        node.object.name === 'document' &&
+        !find(env, 'document')
+      )
+        return ['cookie', 'title', 'location', 'forms', 'URL', 'referrer'].includes(
+          node.property.name,
+        )
           ? null
           : { k: 'form', at: lit(node.property.name) };
-      if (dotted(node.object) === 'document.forms') return { k: 'form', at: lit(node.property.name) };
+      if (dotted(node.object) === 'document.forms')
+        return { k: 'form', at: lit(node.property.name) };
       const base = selection(node.object, env, out);
       if (!base) return null;
       if (node.property.name === 'parentNode' || node.property.name === 'parentElement')
         return { k: 'step', s: base, m: 'parent' };
-      if (node.property.name === 'form') return { k: 'step', s: base, m: 'closest', a: lit('form') };
+      if (node.property.name === 'form')
+        return { k: 'step', s: base, m: 'closest', a: lit('form') };
       if (node.property.name === 'elements') return base;
-      if (node.property.name in ELEMENT_VALUES || ['style', 'classList', 'options'].includes(node.property.name))
+      if (
+        node.property.name in ELEMENT_VALUES ||
+        ['style', 'classList', 'options'].includes(node.property.name)
+      )
         return null;
       return base.k === 'form' || base.form
         ? { k: 'step', s: base, m: 'field', a: lit(node.property.name) }
@@ -177,13 +211,21 @@ export function pagePlan(handler, { functions, global, code, params }) {
       // One created element, however many chained calls prepare it.
       if (html) return held({ k: 'new', h: q }, 'new', out);
       return args[1]
-        ? { k: 'step', s: selection(args[1], env, out) ?? { k: 'sel', q: lit('body') }, m: 'find', a: q }
+        ? {
+            k: 'step',
+            s: selection(args[1], env, out) ?? { k: 'sel', q: lit('body') },
+            m: 'find',
+            a: q,
+          }
         : { k: 'sel', q };
     }
     if (name === 'document.getElementById')
       return { k: 'sel', q: concat(lit('#'), expression(args[0], env, out)) };
     if (name === 'document.getElementsByName')
-      return { k: 'sel', q: concat(concat(lit('[name="'), expression(args[0], env, out)), lit('"]')) };
+      return {
+        k: 'sel',
+        q: concat(concat(lit('[name="'), expression(args[0], env, out)), lit('"]')),
+      };
     if (['document.querySelector', 'document.querySelectorAll'].includes(name)) {
       const all = { k: 'sel', q: expression(args[0], env, out) };
       return name.endsWith('All') ? all : { k: 'step', s: all, m: 'first' };
@@ -197,7 +239,12 @@ export function pagePlan(handler, { functions, global, code, params }) {
       if (TRAVERSE.has(method)) {
         const base = selection(node.callee.object, env, out);
         if (!base || FUNCTIONS.has(args[0]?.type)) return null;
-        return { k: 'step', s: base, m: method, ...(args[0] ? { a: expression(args[0], env, out) } : {}) };
+        return {
+          k: 'step',
+          s: base,
+          m: method,
+          ...(args[0] ? { a: expression(args[0], env, out) } : {}),
+        };
       }
       // A chained action keeps its selection: $('#a').empty().append(…).
       const at = operations,
@@ -221,11 +268,15 @@ export function pagePlan(handler, { functions, global, code, params }) {
     if (!node) return lit(null);
     switch (node.type) {
       case 'Literal':
-        return node.regex ? { k: 're', p: node.regex.pattern, f: node.regex.flags } : lit(node.value);
+        return node.regex
+          ? { k: 're', p: node.regex.pattern, f: node.regex.flags }
+          : lit(node.value);
       case 'TemplateLiteral':
         return node.quasis.reduce((left, part, i) => {
           const text = concat(left, lit(part.value.cooked));
-          return node.expressions[i] ? concat(text, expression(node.expressions[i], env, out)) : text;
+          return node.expressions[i]
+            ? concat(text, expression(node.expressions[i], env, out))
+            : text;
         }, lit(''));
       case 'Identifier': {
         if (node.jspExpression) {
@@ -258,7 +309,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
       }
       case 'UnaryExpression':
         if (node.operator === '!') return { k: 'not', e: expression(node.argument, env, out) };
-        if (node.operator === '-') return { k: 'bin', o: '-', l: lit(0), r: expression(node.argument, env, out) };
+        if (node.operator === '-')
+          return { k: 'bin', o: '-', l: lit(0), r: expression(node.argument, env, out) };
         return unknown(node, env);
       case 'ConditionalExpression':
         return {
@@ -273,7 +325,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
         if (own) return { k: 'get', s: own, p: 'length' };
         if (property) {
           const base = selection(node.object, env, out);
-          if (base && property in ELEMENT_VALUES) return { k: 'get', s: base, p: ELEMENT_VALUES[property] };
+          if (base && property in ELEMENT_VALUES)
+            return { k: 'get', s: base, p: ELEMENT_VALUES[property] };
           if (base) return unknown(node, env);
           if (node.object.type === 'MemberExpression' && node.object.property?.name === 'style') {
             const styled = selection(node.object.object, env, out);
@@ -283,13 +336,21 @@ export function pagePlan(handler, { functions, global, code, params }) {
           // A page opened as a window has its opener for as long as the report shows it.
           if (/^(?:window\.)?opener(?:\.closed)?$/.test(name ?? '') && !find(env, 'opener'))
             return lit(!name.endsWith('.closed'));
-          if (name && /^(window|document|location|navigator|event|e)\b/.test(name) && !find(env, name.split('.')[0]))
+          if (
+            name &&
+            /^(window|document|location|navigator|event|e)\b/.test(name) &&
+            !find(env, name.split('.')[0])
+          )
             return unknown(node, env);
         }
         const object = expression(node.object, env, out);
         return object.k === 'unknown'
           ? object
-          : { k: 'path', o: object, p: property ? lit(property) : expression(node.property, env, out) };
+          : {
+              k: 'path',
+              o: object,
+              p: property ? lit(property) : expression(node.property, env, out),
+            };
       }
       case 'CallExpression':
         return call(node, env, out);
@@ -308,21 +369,27 @@ export function pagePlan(handler, { functions, global, code, params }) {
       return { k: 'confirm', m: expression(args[0], env, out) };
     }
     if (free && PURE_CALLS[name])
-      return { k: 'call', f: PURE_CALLS[name], a: args.slice(0, 1).map((a) => expression(a, env, out)) };
+      return {
+        k: 'call',
+        f: PURE_CALLS[name],
+        a: args.slice(0, 1).map((a) => expression(a, env, out)),
+      };
     if (free && ['$.param', 'jQuery.param'].includes(name)) return lit('');
     if (node.callee.type === 'MemberExpression' && !node.callee.computed) {
       const method = node.callee.property.name;
       const base = selection(node.callee.object, env, out);
       if (base) {
         const first = args[0]?.type === 'Literal' ? String(args[0].value) : null;
-        if (['val', 'text', 'html'].includes(method) && !args.length) return { k: 'get', s: base, p: method };
+        if (['val', 'text', 'html'].includes(method) && !args.length)
+          return { k: 'get', s: base, p: method };
         if (['attr', 'data', 'prop', 'css'].includes(method) && args.length === 1 && first)
           return { k: 'get', s: base, p: method + ':' + first };
         if (method === 'getAttribute' && first) return { k: 'get', s: base, p: 'attr:' + first };
         if (['size', 'index'].includes(method) && !args.length)
           return { k: 'get', s: base, p: method === 'size' ? 'length' : 'index' };
         if (method === 'is' && first) return { k: 'is', s: base, q: first };
-        if (['hasClass', 'contains'].includes(method) && first) return { k: 'is', s: base, q: '.' + first };
+        if (['hasClass', 'contains'].includes(method) && first)
+          return { k: 'is', s: base, q: '.' + first };
         if (method === 'serialize') return lit('');
         if (method === 'checkValidity') return { k: 'get', s: base, p: 'valid' };
       }
@@ -341,7 +408,11 @@ export function pagePlan(handler, { functions, global, code, params }) {
       if (method in STRING_CALLS && !JQUERY.has(dotted(node.callee.object))) {
         const value = expression(node.callee.object, env, out);
         if (value.k !== 'unknown')
-          return { k: 'call', f: STRING_CALLS[method], a: [value, ...args.slice(0, 2).map((a) => expression(a, env, out))] };
+          return {
+            k: 'call',
+            f: STRING_CALLS[method],
+            a: [value, ...args.slice(0, 2).map((a) => expression(a, env, out))],
+          };
       }
     }
     // A user function whose body is a single return is its returned expression.
@@ -349,7 +420,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
     if (target) {
       const inlined = inline(target, args, env, out);
       if (inlined) {
-        const only = inlined.body.length === 1 && inlined.body[0].do === 'return' ? inlined.body[0] : null;
+        const only =
+          inlined.body.length === 1 && inlined.body[0].do === 'return' ? inlined.body[0] : null;
         out.push(...inlined.lets);
         if (only) return only.v;
         const result = 'result#' + ++names;
@@ -387,7 +459,10 @@ export function pagePlan(handler, { functions, global, code, params }) {
         inner.names.set(param.name, { object: arg, env, expr: lit('') });
         return;
       }
-      const sel = arg.type === 'ThisExpression' || arg.type === 'CallExpression' ? selection(arg, env, out) : null;
+      const sel =
+        arg.type === 'ThisExpression' || arg.type === 'CallExpression'
+          ? selection(arg, env, out)
+          : null;
       if (sel) {
         inner.names.set(param.name, { sel: held(sel, param.name, lets) });
         return;
@@ -396,7 +471,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
       const unique = declare(inner, param.name);
       lets.push({ do: 'let', n: unique, v: value });
     });
-    if (!inner.names.has('this') && !target.lexical) inner.names.set('this', { sel: { k: 'none' } });
+    if (!inner.names.has('this') && !target.lexical)
+      inner.names.set('this', { sel: { k: 'none' } });
     if (target.node.type === 'ArrowFunctionExpression' && !extra?.this) inner.names.delete('this');
     stack.push(target.node);
     const body =
@@ -452,7 +528,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
       }
       case 'IfStatement': {
         const t = expression(node.test, env, out);
-        const branch = (s) => (s ? block(s.type === 'BlockStatement' ? s.body : [s], scope(env)) : []);
+        const branch = (s) =>
+          s ? block(s.type === 'BlockStatement' ? s.body : [s], scope(env)) : [];
         if (t.k === 'lit') {
           out.push(...branch(t.v ? node.consequent : node.alternate));
           return;
@@ -484,7 +561,12 @@ export function pagePlan(handler, { functions, global, code, params }) {
             ? [
                 {
                   do: 'if',
-                  t: { k: 'bin', o: '===', l: { k: 'var', n: value }, r: expression(branch.test, env, out) },
+                  t: {
+                    k: 'bin',
+                    o: '===',
+                    l: { k: 'var', n: value },
+                    r: expression(branch.test, env, out),
+                  },
                   a: body,
                   b: chain,
                 },
@@ -541,7 +623,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
   }
   const open = (node, env, out) =>
     out.push(op({ do: 'open', u: expression(node.arguments[0], env, out) }));
-  const location = (name) => name && /^(?:(?:window|self|top|parent|document)\.)*location(?:\.href)?$/.test(name);
+  const location = (name) =>
+    name && /^(?:(?:window|self|top|parent|document)\.)*location(?:\.href)?$/.test(name);
 
   function effect(node, env, out) {
     if (++nodes > MAX_NODES) return;
@@ -553,7 +636,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
       const t = expression(node.type === 'LogicalExpression' ? node.left : node.test, env, out);
       const a = [],
         b = [];
-      if (node.type === 'LogicalExpression') effect(node.right, env, node.operator === '&&' ? a : b);
+      if (node.type === 'LogicalExpression')
+        effect(node.right, env, node.operator === '&&' ? a : b);
       else {
         effect(node.consequent, env, a);
         effect(node.alternate, env, b);
@@ -595,16 +679,33 @@ export function pagePlan(handler, { functions, global, code, params }) {
       }
       if (node.left.type === 'MemberExpression' && !node.left.computed && node.operator === '=') {
         const property = node.left.property.name;
-        if (node.left.object.type === 'MemberExpression' && node.left.object.property?.name === 'style') {
+        if (
+          node.left.object.type === 'MemberExpression' &&
+          node.left.object.property?.name === 'style'
+        ) {
           const styled = selection(node.left.object.object, env, out);
           if (styled) {
-            out.push(op({ do: 'set', s: styled, p: 'css:' + property, v: expression(node.right, env, out) }));
+            out.push(
+              op({
+                do: 'set',
+                s: styled,
+                p: 'css:' + property,
+                v: expression(node.right, env, out),
+              }),
+            );
             return;
           }
         }
         const base = selection(node.left.object, env, out);
         if (base && property in ELEMENT_VALUES && !['length', 'selectedIndex'].includes(property)) {
-          out.push(op({ do: 'set', s: base, p: ELEMENT_VALUES[property], v: expression(node.right, env, out) }));
+          out.push(
+            op({
+              do: 'set',
+              s: base,
+              p: ELEMENT_VALUES[property],
+              v: expression(node.right, env, out),
+            }),
+          );
           return;
         }
         if (base && property === 'selectedIndex') {
@@ -633,11 +734,16 @@ export function pagePlan(handler, { functions, global, code, params }) {
         return;
       }
       if (name === 'window.open') return void open(node, env, out);
-      if (['window.close', 'self.close', 'close'].includes(name)) return void out.push(op({ do: 'close' }));
+      if (['window.close', 'self.close', 'close'].includes(name))
+        return void out.push(op({ do: 'close' }));
       if (['window.print', 'print'].includes(name)) return void out.push(op({ do: 'print' }));
-      if (/^(?:window\.)?history\.back$/.test(name) || (/^(?:window\.)?history\.go$/.test(name) && args[0]?.argument))
+      if (
+        /^(?:window\.)?history\.back$/.test(name) ||
+        (/^(?:window\.)?history\.go$/.test(name) && args[0]?.argument)
+      )
         return void out.push(op({ do: 'back' }));
-      if (/^(?:window\.|document\.)?location\.reload$/.test(name)) return void out.push(op({ do: 'reload' }));
+      if (/^(?:window\.|document\.)?location\.reload$/.test(name))
+        return void out.push(op({ do: 'reload' }));
       if (/^(?:window\.|document\.)?location\.(assign|replace)$/.test(name))
         return void out.push(op({ do: 'navigate', u: expression(args[0], env, out) }));
       const opener = /^(?:window\.)?opener\.([A-Za-z_$][\w$]*)$/.exec(name);
@@ -645,20 +751,27 @@ export function pagePlan(handler, { functions, global, code, params }) {
         return void out.push(
           op({ do: 'opener', f: opener[1], a: args.map((a) => expression(a, env, out)) }),
         );
-      if (/^(?:window\.)?opener\.location\.reload$/.test(name)) return void out.push(op({ do: 'openerReload' }));
-      if (['clearInterval', 'clearTimeout', 'window.clearInterval', 'console.log'].includes(name)) return;
-      if (['setInterval', 'window.setInterval'].includes(name)) return void out.push({ do: 'timer' });
+      if (/^(?:window\.)?opener\.location\.reload$/.test(name))
+        return void out.push(op({ do: 'openerReload' }));
+      if (['clearInterval', 'clearTimeout', 'window.clearInterval', 'console.log'].includes(name))
+        return;
+      if (['setInterval', 'window.setInterval'].includes(name))
+        return void out.push({ do: 'timer' });
       if (['setTimeout', 'window.setTimeout'].includes(name)) {
         const fn = functionOf(args[0], env);
         const later = fn && inline(fn, [], env, out);
-        return void out.push(...(later ? [...later.lets, { do: 'call', b: later.body }] : [note(node, env)]));
+        return void out.push(
+          ...(later ? [...later.lets, { do: 'call', b: later.body }] : [note(node, env)]),
+        );
       }
       if (/^(event|e|evt)\.(preventDefault|stopPropagation)$/.test(name))
         return void (name.endsWith('preventDefault') && out.push({ do: 'prevent' }));
       if (request(node, name, env, out)) return;
-      if (/^(?:\$|jQuery)\.each$/.test(name) && FUNCTIONS.has(args[1]?.type)) return void each(node, args[0], args[1], env, out);
+      if (/^(?:\$|jQuery)\.each$/.test(name) && FUNCTIONS.has(args[1]?.type))
+        return void each(node, args[0], args[1], env, out);
     }
-    if (node.callee.type === 'MemberExpression' && find(env, dotted(node.callee.object))?.win) return;
+    if (node.callee.type === 'MemberExpression' && find(env, dotted(node.callee.object))?.win)
+      return;
     if (
       node.callee.type === 'MemberExpression' &&
       ['preventDefault', 'stopPropagation'].includes(node.callee.property.name)
@@ -706,12 +819,19 @@ export function pagePlan(handler, { functions, global, code, params }) {
       ...(over ? { this: { k: 'held', n: item } } : {}),
     });
     if (!body) return void out.push(note(node, env));
-    out.push({ do: 'each', ...(over ? { s: over } : { l: source }), i: index, n: item, b: body.body });
+    out.push({
+      do: 'each',
+      ...(over ? { s: over } : { l: source }),
+      i: index,
+      n: item,
+      b: body.body,
+    });
   }
 
   const property = (object, name) =>
     object?.type === 'ObjectExpression'
-      ? object.properties.find((p) => p.type === 'Property' && (p.key.name ?? p.key.value) === name)?.value
+      ? object.properties.find((p) => p.type === 'Property' && (p.key.name ?? p.key.value) === name)
+          ?.value
       : undefined;
 
   /** $.ajax, $.get, $.post, $.getJSON: one request with its two known callbacks. */
@@ -731,7 +851,9 @@ export function pagePlan(handler, { functions, global, code, params }) {
     } else {
       url = args[0];
       method = lit(kind === 'post' ? 'POST' : 'GET');
-      ok = args.slice(1).find((a) => FUNCTIONS.has(a.type) || (a.type === 'Identifier' && functionOf(a, env)));
+      ok = args
+        .slice(1)
+        .find((a) => FUNCTIONS.has(a.type) || (a.type === 'Identifier' && functionOf(a, env)));
     }
     if (!url) return false;
     const response = 'response#' + ++names;
@@ -759,17 +881,56 @@ export function pagePlan(handler, { functions, global, code, params }) {
     const method = node.callee.property?.name,
       args = node.arguments;
     if (node.callee.computed) return false;
-    if (node.callee.object.type === 'MemberExpression' && node.callee.object.property?.name === 'classList') {
+    if (
+      node.callee.object.type === 'MemberExpression' &&
+      node.callee.object.property?.name === 'classList'
+    ) {
       const base = selection(node.callee.object.object, env, out);
       if (!base || !['add', 'remove', 'toggle'].includes(method)) return false;
       out.push(op({ do: 'class', s: base, m: method, v: expression(args[0], env, out) }));
       return true;
     }
     const known = [
-      'val', 'text', 'html', 'append', 'prepend', 'appendTo', 'before', 'after', 'empty', 'remove', 'attr', 'prop',
-      'removeAttr', 'removeProp', 'css', 'addClass', 'removeClass', 'toggleClass', 'show', 'hide', 'toggle',
-      'fadeIn', 'fadeOut', 'slideDown', 'slideUp', 'slideToggle', 'focus', 'select', 'blur', 'submit', 'click',
-      'change', 'trigger', 'dialog', 'load', 'setAttribute', 'removeAttribute', 'reset', 'modal', 'datepicker',
+      'val',
+      'text',
+      'html',
+      'append',
+      'prepend',
+      'appendTo',
+      'before',
+      'after',
+      'empty',
+      'remove',
+      'attr',
+      'prop',
+      'removeAttr',
+      'removeProp',
+      'css',
+      'addClass',
+      'removeClass',
+      'toggleClass',
+      'show',
+      'hide',
+      'toggle',
+      'fadeIn',
+      'fadeOut',
+      'slideDown',
+      'slideUp',
+      'slideToggle',
+      'focus',
+      'select',
+      'blur',
+      'submit',
+      'click',
+      'change',
+      'trigger',
+      'dialog',
+      'load',
+      'setAttribute',
+      'removeAttribute',
+      'reset',
+      'modal',
+      'datepicker',
     ];
     if (!known.includes(method)) return false;
     const before = out.length;
@@ -790,7 +951,12 @@ export function pagePlan(handler, { functions, global, code, params }) {
       case 'before':
       case 'after': {
         const content = args[0] && selection(args[0], env, out);
-        return push({ do: 'insert', s: base, m: method, ...(content ? { c: content } : { h: value(0) }) });
+        return push({
+          do: 'insert',
+          s: base,
+          m: method,
+          ...(content ? { c: content } : { h: value(0) }),
+        });
       }
       case 'appendTo': {
         const into = selection(args[0], env, out) ?? { k: 'sel', q: value(0) };
@@ -812,7 +978,12 @@ export function pagePlan(handler, { functions, global, code, params }) {
         if (args[0]?.type === 'ObjectExpression') {
           for (const p of args[0].properties)
             if (p.type === 'Property' && !p.computed)
-              push({ do: 'set', s: base, p: kind + ':' + (p.key.name ?? p.key.value), v: expression(p.value, env, out) });
+              push({
+                do: 'set',
+                s: base,
+                p: kind + ':' + (p.key.name ?? p.key.value),
+                v: expression(p.value, env, out),
+              });
           return base;
         }
         return args.length === 2 && typeof args[0]?.value === 'string'
@@ -845,7 +1016,11 @@ export function pagePlan(handler, { functions, global, code, params }) {
         return push({ do: 'hide', s: base });
       case 'toggle':
       case 'slideToggle':
-        return push({ do: 'toggle', s: base, ...(args[0] && method === 'toggle' ? { t: value(0) } : {}) });
+        return push({
+          do: 'toggle',
+          s: base,
+          ...(args[0] && method === 'toggle' ? { t: value(0) } : {}),
+        });
       case 'submit':
         return args.length ? false : push({ do: 'submit', s: base });
       case 'click':
@@ -853,7 +1028,11 @@ export function pagePlan(handler, { functions, global, code, params }) {
         return args.length ? false : push({ do: 'fire', s: base, e: method });
       case 'trigger':
         return typeof args[0]?.value === 'string'
-          ? push(args[0].value === 'submit' ? { do: 'submit', s: base } : { do: 'fire', s: base, e: args[0].value })
+          ? push(
+              args[0].value === 'submit'
+                ? { do: 'submit', s: base }
+                : { do: 'fire', s: base, e: args[0].value },
+            )
           : false;
       case 'dialog':
       case 'modal': {
@@ -873,7 +1052,8 @@ export function pagePlan(handler, { functions, global, code, params }) {
         if (!args.length || FUNCTIONS.has(args[0].type)) return false;
         const u = value(0);
         const fn = args.map((a) => functionOf(a, env)).find(Boolean);
-        const body = fn && inline(fn, [], env, out, { params: [{ expr: lit('') }, { expr: lit('success') }] });
+        const body =
+          fn && inline(fn, [], env, out, { params: [{ expr: lit('') }, { expr: lit('success') }] });
         return push({ do: 'load', s: base, u, ok: body ? body.body : [] });
       }
       default:

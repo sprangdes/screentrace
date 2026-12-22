@@ -414,29 +414,33 @@ function withOutcomes(payload: Payload, endpoint: string, result: Effect): Effec
   const others = known
     .filter((o) => !o.main)
     .flatMap((o) =>
-      o.to.flatMap((to) =>
-        continueJourney(payload, screens(payload, to, [])).filter(
-          (s) => s.kind === 'navigate' && s.targetId,
-        ),
-      ).slice(0, 1).map((target): Effect => {
-        const feedback = outcomeFeedback(o),
-          text = [...new Set(Object.values(feedback))].slice(0, 3).join('；');
-        return {
-          kind: 'navigate',
-          targetId: target.targetId,
-          label: `${titles.get(target.targetId!) || target.label}：${text}`,
-          message: o.fields ? `輸入檢核未通過：${text}` : text,
-          feedback,
-          when: undefined,
-          expression: o.when,
-          resolution: 'INFERRED',
-        };
-      }),
+      o.to
+        .flatMap((to) =>
+          continueJourney(payload, screens(payload, to, [])).filter(
+            (s) => s.kind === 'navigate' && s.targetId,
+          ),
+        )
+        .slice(0, 1)
+        .map((target): Effect => {
+          const feedback = outcomeFeedback(o),
+            text = [...new Set(Object.values(feedback))].slice(0, 3).join('；');
+          return {
+            kind: 'navigate',
+            targetId: target.targetId,
+            label: `${titles.get(target.targetId!) || target.label}：${text}`,
+            message: o.fields ? `輸入檢核未通過：${text}` : text,
+            feedback,
+            when: undefined,
+            expression: o.when,
+            resolution: 'INFERRED',
+          };
+        }),
     );
   const attach = (item: Effect): Effect => {
     if (item.kind !== 'navigate') return item;
     const main = known.find(
-      (o) => o.main && o.to.some((to) => to === item.targetId || sameFamily(payload, to, item.targetId)),
+      (o) =>
+        o.main && o.to.some((to) => to === item.targetId || sameFamily(payload, to, item.targetId)),
     );
     const feedback = main && { ...outcomeFeedback(main), ...item.feedback };
     return {
@@ -670,8 +674,7 @@ function requestEffect(
  * Only a single known result stops here: candidates stay listed as before (ADR 0085).
  */
 function blankStop(intent: Intent, result: Effect): Effect {
-  const only =
-    result.kind === 'form' && result.choices?.length === 1 ? result.choices[0] : result;
+  const only = result.kind === 'form' && result.choices?.length === 1 ? result.choices[0] : result;
   return intent.blankRequired && only.kind === 'navigate' && only.resolution !== 'AMBIGUOUS'
     ? { kind: 'invalid', message: '請填寫必填欄位；瀏覽器會停在本頁。', choices: [result] }
     : result;
@@ -1135,12 +1138,18 @@ function continueJourney(payload: Payload, outcomes: Effect[], moves = false): E
         (n.id === base || n.attributes.stateVariantOf === base),
     );
   };
-  outcomes = moves ? outcomes : outcomes.map((outcome) => {
-    const state = outcome.kind === 'navigate' ? inState(outcome.targetId) : undefined;
-    return state
-      ? { ...outcome, targetId: state.id, label: `${state.name}（${state.attributes.jspStateLabel || state.attributes.jspStateValue}）` }
-      : outcome;
-  });
+  outcomes = moves
+    ? outcomes
+    : outcomes.map((outcome) => {
+        const state = outcome.kind === 'navigate' ? inState(outcome.targetId) : undefined;
+        return state
+          ? {
+              ...outcome,
+              targetId: state.id,
+              label: `${state.name}（${state.attributes.jspStateLabel || state.attributes.jspStateValue}）`,
+            }
+          : outcome;
+      });
   return outcomes.filter((outcome) => {
     const home = family(outcome.targetId);
     if (!home || fits(outcome.targetId)) return true;

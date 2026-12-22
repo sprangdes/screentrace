@@ -233,8 +233,8 @@ export function projectSimulationData(payload: Payload, id: string, doc: Documen
     if (shown) node.removeAttribute('data-st-state');
     else if (!node.dataset.stState) node.style.setProperty('display', 'none', 'important');
   }
-  for (const node of doc.querySelectorAll<HTMLElement>('[data-st-error-path]')) {
-    const path = node.dataset.stErrorPath!;
+  for (const node of doc.querySelectorAll<HTMLElement>('[data-st-error-for]')) {
+    const path = node.dataset.stErrorFor!;
     const text =
       path === '*'
         ? Object.entries(feedback || {})

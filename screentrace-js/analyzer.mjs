@@ -82,7 +82,8 @@ export function analyze(request) {
       const node = found[0];
       if (!node) return null;
       if (node.type !== 'Literal' || node.regex) return undefined;
-      return typeof node.value === 'string' && /^\$\{pageContext\.request\.contextPath\}$/.test(node.value)
+      return typeof node.value === 'string' &&
+        /^\$\{pageContext\.request\.contextPath\}$/.test(node.value)
         ? ''
         : node.value;
     },
@@ -630,9 +631,7 @@ export function analyze(request) {
         const join = (inner) =>
           ref.selector
             .split(',')
-            .flatMap((outer) =>
-              inner.split(',').map((part) => outer.trim() + ' ' + part.trim()),
-            )
+            .flatMap((outer) => inner.split(',').map((part) => outer.trim() + ' ' + part.trim()))
             .join(', ');
         return ref?.library === 'jquery' && ref.selector !== 'this' && !/[[(]/.test(ref.selector)
           ? { ...ref, selector: join(node.arguments[0].value) }
@@ -1520,7 +1519,12 @@ export function analyze(request) {
       for (const child of children(node)) visit(child, ctx);
     }
     function bound(binding, ctx) {
-      if (binding.triggerIds.length && binding.handler && binding.selector !== 'this' && !unit.event)
+      if (
+        binding.triggerIds.length &&
+        binding.handler &&
+        binding.selector !== 'this' &&
+        !unit.event
+      )
         for (const event of String(binding.event).trim().split(/\s+/))
           plan(binding.handler, {
             event: event.split('.')[0],
@@ -1773,7 +1777,11 @@ export function analyze(request) {
     }
     if (!unit.module && !unit.controllerName) {
       if (!planSources.has(unit.screenId))
-        planSources.set(unit.screenId, { functions: new Map(), values: new Map(), openers: new Set() });
+        planSources.set(unit.screenId, {
+          functions: new Map(),
+          values: new Map(),
+          openers: new Set(),
+        });
       const known = planSources.get(unit.screenId);
       if (!unit.event) {
         for (const [name, entry] of rootEnv.functions)
@@ -1785,24 +1793,34 @@ export function analyze(request) {
           if (!functionTypes.has(entry.node?.type))
             known.values.set(name, [...(known.values.get(name) ?? []), entry.node]);
       }
-      for (const [, name] of code.matchAll(/\bopener\.([A-Za-z_$][\w$]*)\s*\(/g)) openerNames.add(name);
+      for (const [, name] of code.matchAll(/\bopener\.([A-Za-z_$][\w$]*)\s*\(/g))
+        openerNames.add(name);
     }
     const plan = (handler, details) => {
       if (unit.module || unit.controllerName || !unit.screenId) return;
       runners.plans.push(() => {
         const known = planSources.get(unit.screenId);
         const compiled = pagePlan(handler, { ...planScope(known), code });
-        if (compiled)
-          plans.push({ screenId: unit.screenId, ...details, ...compiled });
+        if (compiled) plans.push({ screenId: unit.screenId, ...details, ...compiled });
       });
     };
     if (unit.event?.startsWith('template:')) {
       // The copies made from this markup do not exist yet: only their plan is known (ADR 0191).
-      plan(parsed.ast, { event: unit.event.slice(9), selector: 'this', attr: unit.code, source: { file: unit.file, line: unit.line ?? 1 } });
+      plan(parsed.ast, {
+        event: unit.event.slice(9),
+        selector: 'this',
+        attr: unit.code,
+        source: { file: unit.file, line: unit.line ?? 1 },
+      });
       continue;
     }
     if (unit.event && unit.triggerId && unit.event !== 'load')
-      plan(parsed.ast, { event: unit.event, selector: 'this', attr: unit.code, source: { file: unit.file, line: unit.line ?? 1 } });
+      plan(parsed.ast, {
+        event: unit.event,
+        selector: 'this',
+        attr: unit.code,
+        source: { file: unit.file, line: unit.line ?? 1 },
+      });
     if (!globalFunctions.has(unit.screenId)) globalFunctions.set(unit.screenId, new Map());
     for (const [localName, entry] of rootEnv.functions) {
       if (rootEnv.invalid.has(localName.split('.')[0]) || (unit.module && !exports.has(localName)))

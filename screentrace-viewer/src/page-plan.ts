@@ -119,7 +119,11 @@ export function planMarkup(doc: Document, html: string): Element[] {
         node.setAttribute('data-st-on-' + attr.name.slice(2).toLowerCase(), attr.value);
       } else if (attr.name.startsWith('data-st-inert-')) {
         node.removeAttribute(attr.name);
-        if (attr.name.endsWith('-href') && node.localName === 'a' && !/^\s*javascript:/i.test(attr.value))
+        if (
+          attr.name.endsWith('-href') &&
+          node.localName === 'a' &&
+          !/^\s*javascript:/i.test(attr.value)
+        )
           node.setAttribute('href', attr.value);
       }
     }
@@ -135,7 +139,12 @@ const setHidden = (node: HTMLElement, hide: boolean) => {
   node.hidden = false;
   if (node.style.display === 'none') node.style.removeProperty('display');
   if (node.ownerDocument.defaultView!.getComputedStyle(node).display === 'none')
-    node.style.display = node.localName === 'tr' ? 'table-row' : ['span', 'a', 'button', 'input', 'label', 'select'].includes(node.localName) ? 'inline-block' : 'block';
+    node.style.display =
+      node.localName === 'tr'
+        ? 'table-row'
+        : ['span', 'a', 'button', 'input', 'label', 'select'].includes(node.localName)
+          ? 'inline-block'
+          : 'block';
 };
 
 const string = (v: unknown) => (v === null || v === undefined ? '' : String(v));
@@ -270,9 +279,12 @@ export class PlanRun {
           url = string(await this.value(step.u, f));
         const outcomes = host.request(method, url);
         if (step.fail?.length)
-          host.alternative(`連線失敗${messageOf(step.fail) ? '：' + messageOf(step.fail) : ''}`, async () => {
-            await this.steps(step.fail, f);
-          });
+          host.alternative(
+            `連線失敗${messageOf(step.fail) ? '：' + messageOf(step.fail) : ''}`,
+            async () => {
+              await this.steps(step.fail, f);
+            },
+          );
         if (!outcomes?.length) {
           if (step.ok.length) throw new Undetermined(`${method} ${url} 的回應內容`);
           return;
@@ -306,7 +318,9 @@ export class PlanRun {
         return;
       }
       case 'class': {
-        const names = string(await this.value(step.v, f)).split(/\s+/).filter(Boolean);
+        const names = string(await this.value(step.v, f))
+          .split(/\s+/)
+          .filter(Boolean);
         const force = step.t ? !!(await this.value(step.t, f)) : undefined;
         for (const node of targets)
           for (const name of names)
@@ -322,8 +336,7 @@ export class PlanRun {
       case 'toggle': {
         const force = step.t ? !!(await this.value(step.t, f)) : undefined;
         for (const node of targets) {
-          const visible =
-            node.ownerDocument.defaultView!.getComputedStyle(node).display !== 'none';
+          const visible = node.ownerDocument.defaultView!.getComputedStyle(node).display !== 'none';
           setHidden(node as HTMLElement, force === undefined ? visible : !force);
         }
         return;
@@ -398,7 +411,8 @@ export class PlanRun {
       const parts = planMarkup(this.host.doc, string(value));
       if (parts.length) node.replaceChildren(...parts);
       else node.textContent = string(value);
-    } else if (kind === 'index') (node as unknown as HTMLSelectElement).selectedIndex = Number(value);
+    } else if (kind === 'index')
+      (node as unknown as HTMLSelectElement).selectedIndex = Number(value);
     else if (kind === 'css') {
       const css = name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
       if (/^[a-z-]{1,40}$/.test(css) && !/url\s*\(/i.test(string(value)))
@@ -408,11 +422,19 @@ export class PlanRun {
         );
     } else if (['action', 'method'].includes(name) && node.localName === 'form')
       node.setAttribute('data-st-plan-' + name, string(value));
-    else if (['disabled', 'checked', 'readonly', 'readOnly', 'hidden', 'required', 'selected'].includes(name)) {
+    else if (
+      ['disabled', 'checked', 'readonly', 'readOnly', 'hidden', 'required', 'selected'].includes(
+        name,
+      )
+    ) {
       const on = kind === 'prop' ? !!value : value !== null && value !== false;
       if (name === 'checked') input.checked = on;
       else node.toggleAttribute(name.toLowerCase(), on);
-    } else if (/^(?:data-(?!st-)[\w-]+|aria-[\w-]+|title|alt|placeholder|value|min|max|maxlength|id|name|class|colspan|rowspan|type|for)$/.test(name)) {
+    } else if (
+      /^(?:data-(?!st-)[\w-]+|aria-[\w-]+|title|alt|placeholder|value|min|max|maxlength|id|name|class|colspan|rowspan|type|for)$/.test(
+        name,
+      )
+    ) {
       if (value === null) node.removeAttribute(name);
       else node.setAttribute(name, string(value));
     }
@@ -433,14 +455,18 @@ export class PlanRun {
       case 'form': {
         const at = await this.value(s.at, f);
         const forms = Array.from(this.host.doc.forms);
-        const form = typeof at === 'number' ? forms[at] : forms.find((x) => [x.getAttribute('name'), x.id].includes(string(at)));
+        const form =
+          typeof at === 'number'
+            ? forms[at]
+            : forms.find((x) => [x.getAttribute('name'), x.id].includes(string(at)));
         return form ? [form] : [];
       }
     }
     const base = await this.select(s.s, f);
     const arg = s.a ? await this.value(s.a, f) : undefined;
     const text = string(arg);
-    const matches = (n: Element) => !text || planQuery(n.parentNode || this.host.doc, text).includes(n);
+    const matches = (n: Element) =>
+      !text || planQuery(n.parentNode || this.host.doc, text).includes(n);
     const result = new Set<Element>();
     const add = (nodes: Iterable<Element | null | undefined>) => {
       for (const n of nodes) if (n) result.add(n);
@@ -572,9 +598,13 @@ export class PlanRun {
         : Array.from(node.parentElement?.children || []).indexOf(node);
     if (kind === 'valid') return (node as unknown as HTMLFormElement).checkValidity?.() ?? true;
     if (kind === 'data') return node.getAttribute('data-' + name);
-    if (kind === 'css') return node.ownerDocument.defaultView!.getComputedStyle(node).getPropertyValue(name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
+    if (kind === 'css')
+      return node.ownerDocument
+        .defaultView!.getComputedStyle(node)
+        .getPropertyValue(name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
     if (kind === 'prop' && name === 'checked') return node.checked;
-    if (kind === 'prop' && ['disabled', 'readonly', 'hidden'].includes(name)) return node.hasAttribute(name);
+    if (kind === 'prop' && ['disabled', 'readonly', 'hidden'].includes(name))
+      return node.hasAttribute(name);
     if (kind === 'prop' && name === 'tagName') return node.tagName;
     if (name === 'href' && node.hasAttribute('data-st-anchor'))
       return node.getAttribute('data-st-anchor');
@@ -675,7 +705,8 @@ function regex(re: { p: string; f?: string }): RegExp {
 /** The first message a branch shows, to name the branch in the report. */
 function messageOf(steps: PlanStep[]): string {
   for (const s of steps) {
-    const v = s.do === 'alert' ? s.m : s.do === 'set' && ['text', 'html'].includes(s.p) ? s.v : undefined;
+    const v =
+      s.do === 'alert' ? s.m : s.do === 'set' && ['text', 'html'].includes(s.p) ? s.v : undefined;
     if (v?.k === 'lit' && string(v.v).trim()) return string(v.v);
   }
   return '';
@@ -683,7 +714,11 @@ function messageOf(steps: PlanStep[]): string {
 function outcomeLabel(outcome: ResponseOutcome): string {
   const value = outcome.value as Record<string, unknown> | null;
   const message = value && typeof value === 'object' ? value.message : undefined;
-  return typeof message === 'string' && message ? message : outcome.when ? `當 ${outcome.when}` : '其他回應';
+  return typeof message === 'string' && message
+    ? message
+    : outcome.when
+      ? `當 ${outcome.when}`
+      : '其他回應';
 }
 
 const cache = new WeakMap<Payload, Map<string, PagePlan[]>>();

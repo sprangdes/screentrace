@@ -2,7 +2,6 @@ package io.screentrace.adapter.spring;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.github.javaparser.ast.Node;
 import com.github.javaparser.ast.body.*;
 import com.github.javaparser.ast.expr.*;
 import com.github.javaparser.ast.stmt.*;
@@ -10,7 +9,6 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import com.github.javaparser.ast.type.Type;
 import io.screentrace.core.ApplicationGraph;
 import io.screentrace.core.ApplicationGraph.*;
-import io.screentrace.scanner.ProjectScanner.ProjectInventory;
 import java.util.*;
 
 /**
@@ -26,8 +24,20 @@ final class SpringResponses {
   private static final Set<String> TEXT = Set.of("String", "CharSequence", "Object");
   private static final Set<String> NUMBERS =
       Set.of(
-          "int", "long", "short", "byte", "double", "float", "Integer", "Long", "Short", "Double",
-          "Float", "BigDecimal", "BigInteger", "Number");
+          "int",
+          "long",
+          "short",
+          "byte",
+          "double",
+          "float",
+          "Integer",
+          "Long",
+          "Short",
+          "Double",
+          "Float",
+          "BigDecimal",
+          "BigInteger",
+          "Number");
   private static final Set<String> DATES =
       Set.of("Date", "LocalDate", "LocalDateTime", "Timestamp", "Instant", "Calendar");
   private static final Set<String> LISTS =
@@ -135,6 +145,8 @@ final class SpringResponses {
           result);
       return;
     }
+    if (expression.isNameExpr() && filled(expression.asNameExpr(), statement, method, result))
+      return;
     // A caught exception's message is one of the messages its try block can throw.
     var caught = statement.findAncestor(CatchClause.class);
     List<String> messages =
@@ -162,6 +174,143 @@ final class SpringResponses {
           false,
           condition,
           result);
+  }
+
+  /** One write into a reply that is filled step by step: `r.put("k", v)` or `r.setK(v)`. */
+  private record Write(String key, Expression value, MethodCallExpr call) {}
+
+  /**
+   * `Map r = new HashMap(); if (…) { r.put(…) } else { r.put(…) } return r;`: one outcome per branch
+   * that writes into the reply. Returns false when the reply is not filled in branches.
+   */
+  private boolean filled(
+      NameExpr name, ReturnStmt statement, MethodDeclaration method, List<Map<String, Object>> result) {
+    var declared = reply(name.getNameAsString(), method);
+    if (declared == null) return false;
+    var writes = writes(name, method);
+    List<BlockStmt> branches = new ArrayList<>();
+    for (var write : writes) {
+      var block = write.call().findAncestor(BlockStmt.class).orElse(null);
+      if (block != null && !block.isAncestorOf(name) && !branches.contains(block))
+        branches.add(block);
+    }
+    branches.removeIf(b -> branches.stream().anyMatch(b::isAncestorOf));
+    if (branches.isEmpty()) return false;
+    boolean open = false;
+    for (var block : branches) {
+      var caught = block.getParentNode().filter(CatchClause.class::isInstance);
+      var choice =
+          block.getParentNode().filter(IfStmt.class::isInstance).map(IfStmt.class::cast);
+      if (choice.isPresent() && choice.get().getElseStmt().isEmpty()) open = true;
+      String when =
+          caught
+              .map(c -> "發生 " + ((CatchClause) c).getParameter().getTypeAsString())
+              .orElseGet(
+                  () ->
+                      choice
+                          .map(
+                              i ->
+                                  i.getThenStmt() == block
+                                      ? i.getCondition().toString()
+                                      : "!(" + i.getCondition() + ")")
+                          .orElse(""));
+      List<String> messages =
+          caught.isPresent()
+                  && writes.stream()
+                      .anyMatch(
+                          w ->
+                              block.isAncestorOf(w.call())
+                                  && thrown.usesMessage(w.value(), (CatchClause) caught.get()))
+              ? thrown.messages((CatchClause) caught.get(), method)
+              : List.of();
+      if (messages.isEmpty())
+        add(assembled(name, declared, method, Map.of(), 0, block), false, when, result);
+      for (String message : messages)
+        add(
+            assembled(
+                name,
+                declared,
+                method,
+                Map.of(thrown.name((CatchClause) caught.get()), message),
+                0,
+                block),
+            false,
+            when,
+            result);
+    }
+    if (open)
+      add(
+          assembled(name, declared, method, Map.of(), 0, null),
+          statement.findAncestor(IfStmt.class).isEmpty()
+              && statement.findAncestor(CatchClause.class).isEmpty(),
+          "",
+          result);
+    return true;
+  }
+
+  /** The local a method fills and returns: a map, or an object it creates itself. */
+  private static VariableDeclarator reply(String name, CallableDeclaration<?> method) {
+    var local =
+        method.findAll(VariableDeclarator.class).stream()
+            .filter(v -> v.getNameAsString().equals(name))
+            .toList();
+    return local.size() == 1
+            && local.get(0).getInitializer().filter(Expression::isObjectCreationExpr).isPresent()
+        ? local.get(0)
+        : null;
+  }
+
+  private static List<Write> writes(NameExpr name, CallableDeclaration<?> method) {
+    List<Write> result = new ArrayList<>();
+    for (var call : method.findAll(MethodCallExpr.class)) {
+      if (call.getScope().filter(s -> s.toString().equals(name.getNameAsString())).isEmpty()
+          || !before(call, name)) continue;
+      if (call.getNameAsString().equals("put")
+          && call.getArguments().size() == 2
+          && call.getArgument(0).isStringLiteralExpr())
+        result.add(
+            new Write(
+                call.getArgument(0).asStringLiteralExpr().asString(), call.getArgument(1), call));
+      else if (call.getNameAsString().matches("set[A-Z]\\w*") && call.getArguments().size() == 1) {
+        String property = call.getNameAsString().substring(3);
+        result.add(
+            new Write(
+                Character.toLowerCase(property.charAt(0)) + property.substring(1),
+                call.getArgument(0),
+                call));
+      }
+    }
+    return result;
+  }
+
+  private static boolean before(
+      com.github.javaparser.ast.Node first, com.github.javaparser.ast.Node second) {
+    return first.getBegin().isPresent()
+        && second.getBegin().isPresent()
+        && first.getBegin().get().isBefore(second.getBegin().get());
+  }
+
+  /** The reply as filled on one path: the writes around the return and those of `branch`. */
+  private Object assembled(
+      NameExpr name,
+      VariableDeclarator declared,
+      CallableDeclaration<?> method,
+      Map<String, ?> bound,
+      int depth,
+      BlockStmt branch) {
+    Map<String, Object> known = new LinkedHashMap<>();
+    var creation = declared.getInitializer().orElseThrow().asObjectCreationExpr();
+    String type = creation.getType().getNameAsString();
+    for (var write : writes(name, method)) {
+      var block = write.call().findAncestor(BlockStmt.class).orElse(null);
+      if (block != null
+          && (block.isAncestorOf(name)
+              || branch != null && (block == branch || block.isAncestorOf(branch))))
+        known.put(write.key(), value(write.value(), method, bound, depth + 1));
+    }
+    if (type.endsWith("Map")) return known;
+    return construct(
+        type, arguments(creation.getArguments(), method, bound, depth), known, depth);
   }
 
   private static void add(
@@ -207,8 +356,8 @@ final class SpringResponses {
               .toList();
       if (local.size() == 1) {
         var declared = local.get(0);
-        if (declared.getTypeAsString().matches("(?:Linked|Hash|Tree)?(?:Hash)?Map(?:<.*>)?"))
-          return map(name, method, bound, depth);
+        if (reply(name, method) != null && depth < MAX_DEPTH)
+          return assembled(expression.asNameExpr(), declared, method, bound, depth, null);
         if (declared.getInitializer().isPresent()
             && !declared.getInitializer().get().isMethodCallExpr()
             && !declared.getInitializer().get().isObjectCreationExpr())
@@ -222,7 +371,8 @@ final class SpringResponses {
       String name = creation.getType().getNameAsString();
       if (name.equals("ResponseEntity") && !creation.getArguments().isEmpty())
         return value(creation.getArgument(0), method, bound, depth + 1);
-      return construct(name, arguments(creation.getArguments(), method, bound, depth), depth);
+      return construct(
+          name, arguments(creation.getArguments(), method, bound, depth), Map.of(), depth);
     }
     if (expression.isMethodCallExpr()) {
       var call = expression.asMethodCallExpr();
@@ -238,9 +388,11 @@ final class SpringResponses {
       var target = thrown.resolve(call, method);
       if (target == null) return "示例";
       // A factory (`Result.ok(…)`) says what the reply contains.
-      if (target.isStatic() && depth < MAX_DEPTH) {
+      if (depth < MAX_DEPTH) {
         var returns = target.findAll(ReturnStmt.class);
-        if (returns.size() == 1 && returns.get(0).getExpression().isPresent()) {
+        if (returns.size() == 1
+            && returns.get(0).getExpression().isPresent()
+            && (target.isStatic() || builds(returns.get(0).getExpression().get(), target))) {
           Map<String, Object> arguments = new HashMap<>();
           var values = arguments(call.getArguments(), method, bound, depth);
           for (int i = 0; i < target.getParameters().size() && i < values.size(); i++)
@@ -263,22 +415,16 @@ final class SpringResponses {
     return values;
   }
 
-  private Map<String, Object> map(
-      String name, CallableDeclaration<?> method, Map<String, ?> bound, int depth) {
-    Map<String, Object> result = new LinkedHashMap<>();
-    for (var call : method.findAll(MethodCallExpr.class))
-      if (call.getNameAsString().equals("put")
-          && call.getScope().filter(s -> s.toString().equals(name)).isPresent()
-          && call.getArguments().size() == 2
-          && call.getArgument(0).isStringLiteralExpr())
-        result.put(
-            call.getArgument(0).asStringLiteralExpr().asString(),
-            value(call.getArgument(1), method, bound, depth + 1));
-    return result;
+  /** A helper method that only puts its reply together, as a static factory does. */
+  private static boolean builds(Expression expression, MethodDeclaration method) {
+    return expression.isObjectCreationExpr()
+        || expression.isNameExpr()
+            && reply(expression.asNameExpr().getNameAsString(), method) != null;
   }
 
   /** Constructor arguments reach the reply through the fields its getters return. */
-  private Object construct(String name, List<Object> values, int depth) {
+  private Object construct(
+      String name, List<Object> values, Map<String, Object> written, int depth) {
     var type = unique(name);
     if (type == null) return "示例";
     Map<String, Object> fields = new HashMap<>();
@@ -293,10 +439,12 @@ final class SpringResponses {
                 .equals(constructor.getParameter(i).getNameAsString()))
               fields.put(field, values.get(i));
         }
+    fields.putAll(written);
     return properties(type, fields, depth, 1);
   }
 
-  private Object properties(TypeDeclaration<?> type, Map<String, Object> known, int depth, int row) {
+  private Object properties(
+      TypeDeclaration<?> type, Map<String, Object> known, int depth, int row) {
     Map<String, Object> result = new LinkedHashMap<>();
     for (var getter : type.getMethods()) {
       String name = getter.getNameAsString();
@@ -317,7 +465,9 @@ final class SpringResponses {
           property,
           known.containsKey(field)
               ? known.get(field)
-              : sample(getter.getType(), property, depth + 1, row));
+              : known.containsKey(property)
+                  ? known.get(property)
+                  : sample(getter.getType(), property, depth + 1, row));
     }
     return result;
   }
@@ -383,7 +533,6 @@ final class SpringResponses {
 
   private static boolean annotated(
       com.github.javaparser.ast.nodeTypes.NodeWithAnnotations<?> node, String name) {
-    return node.getAnnotations().stream()
-        .anyMatch(a -> a.getName().getIdentifier().equals(name));
+    return node.getAnnotations().stream().anyMatch(a -> a.getName().getIdentifier().equals(name));
   }
 }

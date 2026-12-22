@@ -1681,7 +1681,8 @@ try {
         if (nothing) {
           const [button] = outcomeButtons([
             {
-              label: (nothing.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) || '查無資料',
+              label:
+                (nothing.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) || '查無資料',
               run: () =>
                 pageStates.querySelector<HTMLButtonElement>('[data-page-state="empty"]')?.click(),
             },
