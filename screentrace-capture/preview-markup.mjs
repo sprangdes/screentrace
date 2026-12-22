@@ -508,7 +508,14 @@ export function annotateMessages(source, keys) {
       if (!a['data-st-condition']) return t.text;
       let conditions = [];
       try {
-        conditions = JSON.parse(a['data-st-condition']);
+        conditions = JSON.parse(
+          a['data-st-condition']
+            .replaceAll('&quot;', '"')
+            .replaceAll('&#39;', "'")
+            .replaceAll('&lt;', '<')
+            .replaceAll('&gt;', '>')
+            .replaceAll('&amp;', '&'),
+        );
       } catch {
         return t.text;
       }

@@ -54,6 +54,39 @@ function moduleRoots(projectRoot, webRoot) {
   return roots;
 }
 
+/** Spring's and JSTL's default bundle, `messages.properties` on the classpath (ADR 0193). */
+export async function loadSpringMessageCatalog(projectRoot, webRoot) {
+  for (const root of moduleRoots(projectRoot, webRoot))
+    try {
+      return propertyMap(
+        await readUtf8Limited(
+          projectRoot,
+          await resolveExistingFileWithin(
+            projectRoot,
+            path.join(root, 'src/main/resources/messages.properties'),
+          ),
+          4 * 1024 * 1024,
+        ),
+      );
+    } catch {
+      // Not in this module.
+    }
+  return new Map();
+}
+/** `<spring:message code>` and `<fmt:message key>` print their text; an unknown code stays named. */
+export function renderSpringMessages(source, catalog) {
+  return source.replace(
+    /<(spring:message|fmt:message)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(?:\/>|>\s*<\/\1\s*>)/gi,
+    (raw, _, text) => {
+      const item = attrs(text),
+        code = item.code ?? item.key;
+      if (item.var || !code || code.includes('${')) return raw;
+      const message = catalog.get(code) ?? item.text ?? code;
+      return message.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    },
+  );
+}
+
 export async function loadStrutsMessageCatalog(projectRoot, webRoot) {
   const resources = [];
   let webXml = '';

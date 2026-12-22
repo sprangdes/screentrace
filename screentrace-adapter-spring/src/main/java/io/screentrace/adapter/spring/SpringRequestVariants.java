@@ -38,8 +38,17 @@ final class SpringRequestVariants {
 
   private SpringRequestVariants() {}
 
-  /** A proven emptiness of one model property on one render. */
+  /**
+   * A proven emptiness of one model property on one render. A boolean model attribute has no
+   * property: its name is the property, the model is empty, and {@code false} counts as empty.
+   */
   private record Fact(String model, String property, boolean empty) {}
+
+  /** A test of a boolean model attribute: {@code ${creating ? …}}, {@code ${not creating}}. */
+  private static Pattern flagTest(String name) {
+    return Pattern.compile(
+        "\\$\\{\\s*(?:not\\s+|!\\s*)?" + Pattern.quote(name) + "\\s*(?:\\?|}|(?:and|or|&&|\\|\\|)\\s)");
+  }
 
   static ApplicationGraph enrich(
       ApplicationGraph graph, ProjectInventory inventory, ParsedJavaUnits units) {
@@ -84,21 +93,40 @@ final class SpringRequestVariants {
           model = test.group(1);
           property = test.group(2);
         }
-      if (model == null) continue;
+      if (model == null) {
+        // One flag the page tests and its handlers set differently, e.g. creating or editing.
+        List<String> flags =
+            proven.entrySet().stream()
+                .filter(e -> edges.get(e.getKey()).to().equals(screen.id()))
+                .flatMap(e -> e.getValue().stream())
+                .filter(f -> f.model().isEmpty() && modes.contains(f.property()))
+                .map(Fact::property)
+                .distinct()
+                .sorted()
+                .filter(name -> flagTest(name).matcher(body).find())
+                .toList();
+        if (flags.size() != 1) continue;
+        model = "";
+        property = flags.get(0);
+      }
+      boolean flag = model.isEmpty();
       List<Relationship> renders =
           graph.relationships().stream()
               .filter(e -> e.type() == EdgeType.RENDERS && e.to().equals(screen.id()))
               .toList();
       if (renders.isEmpty()) continue;
-      String key = model + "." + property;
+      String key = flag ? property : model + "." + property;
       String variantId =
           ApplicationGraph.id(NodeType.SCREEN, screen.id() + ":request:" + key + "=set");
       for (boolean empty : List.of(true, false)) {
         String id = empty ? screen.id() : variantId;
         var attributes = new TreeMap<>(screen.attributes());
-        attributes.put("stateVariant", key + (empty ? " 為空" : " 有值"));
+        attributes.put(
+            "stateVariant", key + (flag ? " = " + !empty : empty ? " 為空" : " 有值"));
         attributes.put("requestProperty", property);
-        attributes.put("requestFacts", json(Map.of(key, Map.of("empty", empty))));
+        attributes.put(
+            "requestFacts",
+            json(Map.of(key, flag ? Map.of("value", !empty) : Map.of("empty", empty))));
         attributes.put("jspStateOrder", empty ? "0" : "1");
         String label = heading(body, key, empty);
         if (label != null) attributes.put("jspStateLabel", label);
@@ -216,7 +244,11 @@ final class SpringRequestVariants {
       Boolean value =
           condition.equals("empty " + key)
               ? Boolean.valueOf(empty)
-              : condition.equals("not empty " + key) ? Boolean.valueOf(!empty) : null;
+              : condition.equals("not empty " + key) || condition.equals(key)
+                  ? Boolean.valueOf(!empty)
+                  : condition.matches("(?:not\\s+|!\\s*)" + Pattern.quote(key))
+                      ? Boolean.valueOf(empty)
+                      : null;
       if (value == null) return null;
       decided = true;
       choice.appendReplacement(
@@ -332,10 +364,14 @@ final class SpringRequestVariants {
     for (var add : scope.findAll(MethodCallExpr.class)) {
       if (!add.getNameAsString().equals("addAttribute")
           || add.getArguments().size() != 2
-          || !add.getArgument(0).isStringLiteralExpr()
-          || !add.getArgument(1).isNameExpr()) continue;
+          || !add.getArgument(0).isStringLiteralExpr()) continue;
       String model = add.getArgument(0).asStringLiteralExpr().asString();
       Expression source = add.getArgument(1);
+      if (source.isBooleanLiteralExpr() && samePath(add, use, scope == method)) {
+        facts.add(new Fact("", model, !source.asBooleanLiteralExpr().getValue()));
+        continue;
+      }
+      if (!source.isNameExpr()) continue;
       String name = source.asNameExpr().getNameAsString();
       if (scope != method) {
         source = binding.get(name);
@@ -346,6 +382,16 @@ final class SpringRequestVariants {
         facts.add(new Fact(model, entry.getKey(), entry.getValue()));
     }
     return facts;
+  }
+
+  /** Whether the attribute is set in the block that returns, so on this return's path alone. */
+  private static boolean samePath(MethodCallExpr add, ReturnStmt use, boolean sameMethod) {
+    var statement = add.findAncestor(com.github.javaparser.ast.stmt.ExpressionStmt.class);
+    if (statement.isEmpty()) return false;
+    var block = statement.get().getParentNode().orElse(null);
+    return sameMethod
+        ? block == use.getParentNode().orElse(null)
+        : block != null && block.getParentNode().orElse(null) instanceof MethodDeclaration;
   }
 
   /** Emptiness of String properties of a local object, from where it was made. */
@@ -365,6 +411,9 @@ final class SpringRequestVariants {
       result = initializers(init.asObjectCreationExpr().getTypeAsString(), inventory, units);
     } else if (init.isMethodCallExpr() && init.asMethodCallExpr().getScope().isPresent()) {
       result = built(init.asMethodCallExpr(), type, method, inventory, units);
+      // A record looked up by the request's `{id}` carries that `id`.
+      for (var argument : init.asMethodCallExpr().getArguments())
+        if (pathVariable(method, argument)) result.putIfAbsent(argument.toString(), false);
     } else return Map.of();
     // Setters on the local in this method override or unsettle what its origin proved.
     for (var call : method.findAll(MethodCallExpr.class))
@@ -391,7 +440,9 @@ final class SpringRequestVariants {
     for (Path file : inventory.javaFiles())
       try {
         for (var m : units.parse(file).findAll(MethodDeclaration.class))
-          if (m.getNameAsString().equals(call.getNameAsString())
+          // An interface only declares the method; the body that builds the object is elsewhere.
+          if (m.getBody().isPresent()
+              && m.getNameAsString().equals(call.getNameAsString())
               && m.getParameters().size() == call.getArguments().size()
               && m.getTypeAsString().equals(type)) {
             if (found != null) return new HashMap<>();
@@ -455,7 +506,10 @@ final class SpringRequestVariants {
     return false;
   }
 
-  /** Literal String field initializers of a project class: true where the literal is empty. */
+  /**
+   * Emptiness of a new object's fields: a literal String initializer as written, and a reference
+   * field without one is null, which JSP counts as empty.
+   */
   private static Map<String, Boolean> initializers(
       String type, ProjectInventory inventory, ParsedJavaUnits units) {
     String simple = type.substring(type.lastIndexOf('.') + 1);
@@ -468,14 +522,17 @@ final class SpringRequestVariants {
         for (FieldDeclaration field : owner.getFields())
           if (!field.isStatic())
             for (var variable : field.getVariables())
-              variable
-                  .getInitializer()
-                  .filter(Expression::isStringLiteralExpr)
-                  .ifPresent(
-                      v ->
-                          result.put(
-                              variable.getNameAsString(),
-                              v.asStringLiteralExpr().asString().isEmpty()));
+              if (variable.getInitializer().isPresent())
+                variable
+                    .getInitializer()
+                    .filter(Expression::isStringLiteralExpr)
+                    .ifPresent(
+                        v ->
+                            result.put(
+                                variable.getNameAsString(),
+                                v.asStringLiteralExpr().asString().isEmpty()));
+              else if (!variable.getType().isPrimitiveType())
+                result.put(variable.getNameAsString(), true);
         return result;
       } catch (IOException | RuntimeException unreadable) {
         return new HashMap<>();

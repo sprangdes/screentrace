@@ -25,6 +25,8 @@ export type SimulationReason =
 export interface Effect {
   inputProjection?: Record<string, string>;
   feedback?: Record<string, string>;
+  /** Every handler on the way reaches this screen by its unguarded return. */
+  mainThrough?: boolean;
   /** What the same request can answer instead: validation and business errors (ADR 0193). */
   alternatives?: Effect[];
   dataAction?: DataAction;
@@ -135,6 +137,7 @@ function screens(payload: Payload, targetId: string, paths: string[]): Effect[] 
     resolution: string,
     seen: Set<string>,
     depth: number,
+    through = true,
   ) => {
     if (seen.has(id)) return;
     const node = nodes.get(id);
@@ -175,6 +178,7 @@ function screens(payload: Payload, targetId: string, paths: string[]): Effect[] 
           node.name + (node.attributes.jspStateLabel ? `（${node.attributes.jspStateLabel}）` : ''),
         resolution,
         evidence: proof,
+        ...(through ? { mainThrough: true } : {}),
       });
       return;
     }
@@ -222,6 +226,7 @@ function screens(payload: Payload, targetId: string, paths: string[]): Effect[] 
               : resolution,
         next,
         depth + 1,
+        through && mainReturns(edge.evidence || []),
       );
     }
   };
@@ -230,6 +235,18 @@ function screens(payload: Payload, targetId: string, paths: string[]): Effect[] 
     (a, b) =>
       compare(a.targetId || '', b.targetId || '') || compare(JSON.stringify(a), JSON.stringify(b)),
   );
+}
+/** Whether every controller return on this edge is its method's unguarded one. */
+function mainReturns(evidence: Evidence[]): boolean {
+  const methods = (parser: string, pattern: RegExp) =>
+    new Set(
+      evidence
+        .filter((e) => e.parser === parser)
+        .map((e) => pattern.exec(e.detail || '')?.[1])
+        .filter(Boolean),
+    );
+  const main = methods('SpringMainPath', /方法=([^；]+)/);
+  return [...methods('SpringControllerReturns', /；方法=([^；]+)/)].every((m) => main.has(m));
 }
 function serverRules(payload: Payload, endpoint: string): Rule[] {
   return (payload.graph.validationRules || []).filter((r) => {
@@ -655,6 +672,11 @@ function mainPath(outcomes: Effect[]): Effect | undefined {
       !o.dataAction?.conditional &&
       o.evidence?.some((proof) => proof.parser === 'SpringMainPath'),
   );
+  // A redirect to a request with its own guard ends, normally, at that request's own main return.
+  if (new Set(main.map((o) => o.targetId)).size > 1) {
+    const through = main.filter((o) => o.mainThrough);
+    if (through.length) main.splice(0, main.length, ...through);
+  }
   if (new Set(main.map((o) => o.targetId)).size !== 1) return undefined;
   const others = [
     ...new Set(

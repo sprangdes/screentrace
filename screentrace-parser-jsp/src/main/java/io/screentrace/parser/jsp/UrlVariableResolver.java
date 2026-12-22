@@ -43,6 +43,9 @@ public final class UrlVariableResolver {
           "c:when",
           "c:otherwise",
           "c:foreach",
+          // Spring Security's authorize tag shows its body once or not at all, like c:if.
+          "sec:authorize",
+          "security:authorize",
           "logic:iterate",
           "logic:present",
           "logic:notpresent",

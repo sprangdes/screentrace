@@ -36,7 +36,7 @@ import {
   deduplicateMappings,
   discoverSpringResourceMappings,
 } from './spring-resource-mappings.mjs';
-import { loadStrutsMessageCatalog, renderStrutsMessages } from './struts-messages.mjs';
+import { loadStrutsMessageCatalog, renderStrutsMessages, loadSpringMessageCatalog, renderSpringMessages } from './struts-messages.mjs';
 import { loadStrutsMenus, expandStrutsMenus } from './struts-menu.mjs';
 import { renderUnsupportedJsfTags } from './unsupported-components.mjs';
 import { prepareReactPreview } from './react-preview.mjs';
@@ -146,6 +146,7 @@ if (previewV2) {
 const tagRoot = path.join(webRoot, 'WEB-INF/tags');
 const strutsMessages = await loadStrutsMessageCatalog(target, webRoot);
 const strutsMenus = await loadStrutsMenus(target, webRoot);
+const springMessages = previewV2 ? await loadSpringMessageCatalog(target, webRoot) : new Map();
 const htmlRoot = path.join(output, 'static-preview');
 const screenshotRoot = path.join(output, 'screenshots');
 const htmlRootReal = await createDirectoryWithin(output, htmlRoot);
@@ -731,6 +732,7 @@ function screenModelFacts(screen) {
   try {
     for (const [key, value] of Object.entries(JSON.parse(screen.attributes?.requestFacts || '{}')))
       if (typeof value?.empty === 'boolean') common['#empty:' + key] = value.empty;
+      else if (typeof value?.value === 'boolean') common[key] = value.value;
   } catch {
     // No request mode.
   }
@@ -1212,6 +1214,7 @@ async function renderJsp(screen) {
   );
   source = await expandTags(source, { customScript: custom });
   source = renderStrutsMessages(source, strutsMessages);
+  source = renderSpringMessages(source, springMessages);
   source = renderUnsupportedJsfTags(source);
   const modelFacts = previewV2 ? screenModelFacts(screen) : {};
   const stateField = screen.attributes?.jspStateField;
