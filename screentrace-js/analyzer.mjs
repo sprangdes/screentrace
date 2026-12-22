@@ -1805,7 +1805,7 @@ export function analyze(request) {
       });
     };
     if (unit.event?.startsWith('template:')) {
-      // The copies made from this markup do not exist yet: only their plan is known (ADR 0191).
+      // The copies made from this markup do not exist yet: only their plan is known (ADR 0192).
       plan(parsed.ast, {
         event: unit.event.slice(9),
         selector: 'this',

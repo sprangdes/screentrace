@@ -11,7 +11,7 @@ export interface Intent {
   blankRequired?: boolean;
   dialogIds?: string[];
   componentId?: string;
-  /** The page plan already played the element's scripts; only its own action is left (ADR 0191). */
+  /** The page plan already played the element's scripts; only its own action is left (ADR 0192). */
   planned?: boolean;
 }
 export type SimulationReason =
@@ -29,7 +29,7 @@ export interface Effect {
   feedback?: Record<string, string>;
   /** Every handler on the way reaches this screen by its unguarded return. */
   mainThrough?: boolean;
-  /** What the same request can answer instead: validation and business errors (ADR 0193). */
+  /** What the same request can answer instead: validation and business errors (ADR 0194). */
   alternatives?: Effect[];
   dataAction?: DataAction;
   checks?: {
@@ -406,7 +406,7 @@ function outcomeFeedback(outcome: PageOutcome): Record<string, string> {
     if (typeof value === 'string') values['#' + key] = value;
   return values;
 }
-/** The file a request answers with (ADR 0193): "" when its name is not known, undefined when none. */
+/** The file a request answers with (ADR 0194): "" when its name is not known, undefined when none. */
 function downloaded(payload: Payload, endpoint: string): string | undefined {
   const handlers = (payload.graph.relationships || [])
     .filter((e) => e.from === endpoint && e.type === 'HANDLED_BY')

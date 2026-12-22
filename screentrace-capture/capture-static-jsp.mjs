@@ -28,6 +28,7 @@ import {
   expressionList,
   markupTokens,
   markupAttributes,
+  addMarkupAttributes,
   replaceMarkupAttribute,
   stripMarkupAttributes,
   replaceDynamicExpressions,
@@ -82,7 +83,7 @@ const styleCapture = {
   defaults: {},
   diagnostics: [],
 };
-/** Model and flash attributes that carry a handler's message (ADR 0193). */
+/** Model and flash attributes that carry a handler's message (ADR 0194). */
 const messageKeys = new Set(
   graph.nodes.flatMap((node) => {
     try {
@@ -760,8 +761,70 @@ function stripJstlUrlDefinitions(source) {
 }
 
 /**
+ * A link that opens a `<c:url var>` with parameters keeps their written expressions, so following it
+ * carries the values the journey knows (ADR 0194). Parameters written differently per branch are
+ * left out.
+ */
+function annotateLinkQueries(source) {
+  const known = new Map();
+  let current;
+  for (const token of markupTokens(source)) {
+    if (token.name === 'c:url') {
+      const variable = token.closing ? undefined : markupAttributes(token.text).var;
+      current = variable && !token.selfClosing ? variable : undefined;
+      if (variable) known.set(variable, [...(known.get(variable) || []), {}]);
+    } else if (token.name === 'c:param' && !token.closing && current) {
+      const { name, value } = markupAttributes(token.text);
+      if (name && value)
+        known.get(current).at(-1)[name] = value.replace(/^\$\{\s*(.*?)\s*}$/, '=$1');
+    }
+  }
+  return markupTokens(source)
+    .map((token) => {
+      if (token.name !== 'a' || token.closing) return token.text;
+      const variable = /\$\{\s*(?:fn:escapeXml\(\s*)?([A-Za-z_]\w*)\s*\)?\s*}/.exec(
+        markupAttributes(token.text).href || '',
+      )?.[1];
+      const definitions = known.get(variable) || [],
+        query = {};
+      for (const [name, value] of Object.entries(Object.assign({}, ...definitions)))
+        if (
+          !/\$\{/.test(value) &&
+          definitions.every((d) => d[name] === undefined || d[name] === value)
+        )
+          query[name] = value;
+      return Object.keys(query).length
+        ? addMarkupAttributes(token.text, { 'data-st-query': JSON.stringify(query) })
+        : token.text;
+    })
+    .join('');
+}
+
+/** A word in a link or button that depends on one compared value, so it can follow the journey. */
+function annotateChoices(source) {
+  const choice =
+    /\$\{\s*([\w.]+)\s+(eq|ne|==|!=)\s+'([^'\\{}]*)'\s*\?\s*'([^'\\{}<]*)'\s*:\s*'([^'\\{}<]*)'\s*}/g;
+  let rows = 0,
+    action = false;
+  return markupTokens(source)
+    .map((token) => {
+      if (token.name === 'c:foreach' && !token.selfClosing) rows += token.closing ? -1 : 1;
+      if (['a', 'button'].includes(token.name)) action = !token.closing;
+      if (token.name || rows || !action) return token.text;
+      return token.text.replace(
+        choice,
+        (written, ...parts) =>
+          addMarkupAttributes('<span>', { 'data-st-choice': JSON.stringify(parts.slice(0, 5)) }) +
+          written +
+          '</span>',
+      );
+    })
+    .join('');
+}
+
+/**
  * A list whose rows offer different actions by their own data (`${n.enabled ? '停用' : '啟用'}`)
- * shows two sample rows, one for each side, so both actions can be followed (ADR 0193).
+ * shows two sample rows, one for each side, so both actions can be followed (ADR 0194).
  */
 function contrastRows(source) {
   const tokens = markupTokens(source);
@@ -1105,7 +1168,7 @@ function rewriteAssetUrls(source) {
 }
 /**
  * Scripts leave the preview, except markup templates (`type="text/template"`): they are data the
- * page copies, kept as an inert `<template>` so a page plan can use them (ADR 0191).
+ * page copies, kept as an inert `<template>` so a page plan can use them (ADR 0192).
  */
 function inertTemplates(script) {
   const open = script.match(/^<script\b([^>]*)>/i);
@@ -1289,9 +1352,9 @@ async function renderJsp(screen) {
     return '';
   });
   if (previewV2) {
-    source = stripJstlUrlDefinitions(source);
+    source = stripJstlUrlDefinitions(annotateLinkQueries(source));
     const sampleGuards = new Set();
-    source = contrastRows(sampleFilteredRows(source, screen, sampleGuards));
+    source = annotateChoices(contrastRows(sampleFilteredRows(source, screen, sampleGuards)));
     source = convertControls(
       annotateMessages(
         annotateConditions(

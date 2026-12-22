@@ -124,6 +124,7 @@ public final class SpringMvcAnalyzer {
     completed = SpringDataSimulation.enrich(completed, inventory, units);
     completed = SpringDtoSimulation.enrich(completed, inventory, units);
     completed = SpringDownloads.enrich(SpringResponses.enrich(completed, thrown), thrown);
+    completed = SpringRequestValues.enrich(completed, thrown);
     // The application's own access rule decides who sees which screen (ADR 0188).
     var roles = SpringSessionRoles.rule(inventory, units);
     return io.screentrace.core.GraphIntegrityValidator.requireAnalysis(
@@ -333,7 +334,7 @@ public final class SpringMvcAnalyzer {
       for (ClassOrInterfaceDeclaration type :
           units.parse(file).findAll(ClassOrInterfaceDeclaration.class)) {
         if (!SpringMappings.isController(type)) {
-          // Error pages declared once, on a shared base class or as controller advice (ADR 0193).
+          // Error pages declared once, on a shared base class or as controller advice (ADR 0194).
           if (type.isAbstract() || annotation(type, "ControllerAdvice") != null)
             for (MethodDeclaration method : type.getMethods())
               if (annotation(method, "ExceptionHandler") != null

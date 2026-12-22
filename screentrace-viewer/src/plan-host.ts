@@ -4,7 +4,7 @@ import { inertDocument } from './inert-document';
 import { Effect, screenOutcomes } from './simulation';
 import { PlanHost, PlanRun, ResponseOutcome, pagePlans, planQuery, plansFor } from './page-plan';
 
-/** What a page plan needs from the report around the preview (ADR 0191). */
+/** What a page plan needs from the report around the preview (ADR 0192). */
 export interface PlanSurroundings {
   payload: Payload;
   id: string;
@@ -54,7 +54,7 @@ export function endpointFor(payload: Payload, method: string, url: string) {
   return best && !best.tie ? payload.graph.nodes.find((n) => n.id === best!.id) : undefined;
 }
 
-/** The replies the endpoint's handler can return, as its source writes them (ADR 0192). */
+/** The replies the endpoint's handler can return, as its source writes them (ADR 0193). */
 function responses(payload: Payload, endpoint: string): ResponseOutcome[] | undefined {
   const handlers = (payload.graph.relationships || [])
     .filter((e) => e.type === 'HANDLED_BY' && e.from === endpoint)

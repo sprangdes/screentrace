@@ -2,7 +2,7 @@ import { Payload } from './contracts';
 import { inertDocument } from './inert-document';
 
 /**
- * Applies page plans (ADR 0191): inert data the analyzer wrote down for one event handler. Every
+ * Applies page plans (ADR 0192): inert data the analyzer wrote down for one event handler. Every
  * step and value kind is handled by name below; anything else is reported as undetermined. Nothing
  * from the target project is evaluated as code.
  */

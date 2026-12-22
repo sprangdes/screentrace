@@ -9,7 +9,7 @@ import io.screentrace.scanner.ProjectScanner.ProjectInventory;
 import java.util.*;
 
 /**
- * The messages a caught business exception can carry (ADR 0192): the literal texts of the {@code
+ * The messages a caught business exception can carry (ADR 0193): the literal texts of the {@code
  * throw new …("…")} statements reachable from the try block through the project's own unique
  * implementations. A call that cannot be resolved adds nothing; texts are never made up.
  */

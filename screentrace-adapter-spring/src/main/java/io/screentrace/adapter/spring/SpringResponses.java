@@ -12,7 +12,7 @@ import io.screentrace.core.ApplicationGraph.*;
 import java.util.*;
 
 /**
- * What a handler that writes a JSON body can reply (ADR 0192): one outcome per return, read from
+ * What a handler that writes a JSON body can reply (ADR 0193): one outcome per return, read from
  * the source. Literals, factory methods and constructors keep their written values; anything only
  * known at run time is a sample of the declared type, and request values are named in braces so the
  * report can show the value of the simulated request. No target code runs.
@@ -180,11 +180,14 @@ final class SpringResponses {
   private record Write(String key, Expression value, MethodCallExpr call) {}
 
   /**
-   * `Map r = new HashMap(); if (…) { r.put(…) } else { r.put(…) } return r;`: one outcome per branch
-   * that writes into the reply. Returns false when the reply is not filled in branches.
+   * `Map r = new HashMap(); if (…) { r.put(…) } else { r.put(…) } return r;`: one outcome per
+   * branch that writes into the reply. Returns false when the reply is not filled in branches.
    */
   private boolean filled(
-      NameExpr name, ReturnStmt statement, MethodDeclaration method, List<Map<String, Object>> result) {
+      NameExpr name,
+      ReturnStmt statement,
+      MethodDeclaration method,
+      List<Map<String, Object>> result) {
     var declared = reply(name.getNameAsString(), method);
     if (declared == null) return false;
     var writes = writes(name, method);
@@ -199,8 +202,7 @@ final class SpringResponses {
     boolean open = false;
     for (var block : branches) {
       var caught = block.getParentNode().filter(CatchClause.class::isInstance);
-      var choice =
-          block.getParentNode().filter(IfStmt.class::isInstance).map(IfStmt.class::cast);
+      var choice = block.getParentNode().filter(IfStmt.class::isInstance).map(IfStmt.class::cast);
       if (choice.isPresent() && choice.get().getElseStmt().isEmpty()) open = true;
       String when =
           caught
@@ -309,8 +311,7 @@ final class SpringResponses {
         known.put(write.key(), value(write.value(), method, bound, depth + 1));
     }
     if (type.endsWith("Map")) return known;
-    return construct(
-        type, arguments(creation.getArguments(), method, bound, depth), known, depth);
+    return construct(type, arguments(creation.getArguments(), method, bound, depth), known, depth);
   }
 
   private static void add(
@@ -508,7 +509,7 @@ final class SpringResponses {
     return found.size() == 1 ? found.get(0) : null;
   }
 
-  private static String requestName(Parameter parameter) {
+  static String requestName(Parameter parameter) {
     for (var annotation : parameter.getAnnotations())
       if (Set.of("RequestParam", "PathVariable").contains(annotation.getNameAsString())) {
         if (annotation.isSingleMemberAnnotationExpr()

@@ -8,15 +8,16 @@ import java.util.*;
 import java.util.regex.Pattern;
 
 /**
- * Handlers whose reply is a file the browser saves (ADR 0193): the source sets a {@code
- * Content-Disposition: attachment} header, itself or in a helper it calls. The page then stays where
- * it is. The file name is the written one; a name only known at run time stays empty.
+ * Handlers whose reply is a file the browser saves (ADR 0194): the source sets a {@code
+ * Content-Disposition: attachment} header, itself or in a helper it calls. The page then stays
+ * where it is. The file name is the written one; a name only known at run time stays empty.
  */
 final class SpringDownloads {
   static final String DOWNLOAD = "download";
   private static final int MAX_DEPTH = 3;
   private static final Pattern NAMED =
-      Pattern.compile("filename\\*?\\s*=\\s*(?:UTF-8'')?\"?([^\";\\u2026]+)", Pattern.CASE_INSENSITIVE);
+      Pattern.compile(
+          "filename\\*?\\s*=\\s*(?:UTF-8'')?\"?([^\";\\u2026]+)", Pattern.CASE_INSENSITIVE);
 
   private SpringDownloads() {}
 
@@ -54,14 +55,19 @@ final class SpringDownloads {
 
   /** The file name, "" when unknown, or null when the method does not send an attachment. */
   private static String attachment(
-      MethodDeclaration method, Map<String, String> bound, SpringThrownMessages sources, int depth) {
+      MethodDeclaration method,
+      Map<String, String> bound,
+      SpringThrownMessages sources,
+      int depth) {
     for (var call : method.findAll(MethodCallExpr.class)) {
       String name = call.getNameAsString();
       if (name.equals("setContentDispositionFormData") && call.getArguments().size() == 2)
         return Objects.requireNonNullElse(text(call.getArgument(1), bound), "");
       if (Set.of("setHeader", "addHeader", "header", "add", "set").contains(name)
           && call.getArguments().size() == 2
-          && call.getArgument(0).toString().matches("(?i)\"content-disposition\"|(?:\\w+\\.)?CONTENT_DISPOSITION")) {
+          && call.getArgument(0)
+              .toString()
+              .matches("(?i)\"content-disposition\"|(?:\\w+\\.)?CONTENT_DISPOSITION")) {
         String value = text(call.getArgument(1), bound);
         if (value == null || !value.toLowerCase(Locale.ROOT).contains("attachment")) continue;
         var written = NAMED.matcher(value);

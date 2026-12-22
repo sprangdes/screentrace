@@ -11,6 +11,8 @@ export type Snapshot = { name: string; index: number; value: string; checked?: b
 
 let record: Record<string, string> = Object.create(null);
 let submitted = false;
+/** Properties the followed link's parameters set on the next page (ADR 0194). */
+let requested: string[] = [];
 
 const norm = (name: string) => name.toLowerCase().replace(/[_-]/g, '');
 const typed = (field: Element) =>
@@ -36,10 +38,61 @@ export function rememberSubmission(form: HTMLFormElement) {
   submitted = true;
 }
 
+/**
+ * A link was followed: parameters its handler copies into the page's model travel with it. A value
+ * written as an expression is read from the journey, or from what the page shows as captured.
+ */
+export function rememberRequest(payload: Payload, componentId: string | undefined, link: Element) {
+  const endpoints = new Set(
+    (payload.graph.relationships || [])
+      .filter((e) => e.from === componentId && e.type === 'TRIGGERS')
+      .map((e) => e.to),
+  );
+  const target = payload.graph.nodes.find((n) => n.id === componentId)?.attributes.target || '';
+  const handlers = (payload.graph.relationships || [])
+    .filter((e) => endpoints.has(e.from) && e.type === 'HANDLED_BY')
+    .flatMap((e) => payload.graph.nodes.find((n) => n.id === e.to)?.attributes.requestModel || []);
+  requested = [];
+  if (handlers.length !== 1) return;
+  let copies: { param: string; property: string; equals?: string }[],
+    written: Record<string, string>;
+  try {
+    copies = JSON.parse(handlers[0]);
+    written = {
+      ...Object.fromEntries(new URLSearchParams(target.split('?')[1] || '')),
+      ...JSON.parse(link.getAttribute('data-st-query') || '{}'),
+    };
+  } catch {
+    return;
+  }
+  for (const { param, property, equals } of copies) {
+    const value = queryValue(written[param]);
+    if (value === undefined) continue;
+    const key = norm(property);
+    requested.push(key);
+    if (equals === undefined || equals === value) record[key] = value;
+    else delete record[key];
+  }
+}
+function queryValue(written: string | undefined): string | undefined {
+  if (!written?.startsWith('=')) return /[{}]/.test(written || '{') ? undefined : written;
+  const choice = TERNARY.exec('${' + written.slice(1) + '}');
+  if (choice) {
+    const value = record[norm(choice[1].split('.').pop()!)];
+    return value === undefined || (value === choice[3]) === ['eq', '=='].includes(choice[2])
+      ? choice[4]
+      : choice[5];
+  }
+  return /^[\w.]+$/.test(written.slice(1))
+    ? record[norm(written.slice(1).split('.').pop()!)]
+    : undefined;
+}
+
 /** Starts over, e.g. when the person leaves the simulation for the map. */
 export function resetJourney() {
   record = Object.create(null);
   submitted = false;
+  requested = [];
 }
 
 /** What the person entered on a page, so going back shows it again. */
@@ -120,19 +173,34 @@ export function applyJourney(
   const arrivedBySubmit = submitted;
   submitted = false;
   // Going back shows a page as it was shown before, with the journey's values.
-  if (!Object.keys(record).length || (!arrivedBySubmit && !revisit && !route.includes('{'))) return;
+  const byLink = requested;
+  requested = [];
+  if (!Object.keys(record).length) return;
+  const whole = arrivedBySubmit || revisit || route.includes('{');
+  if (!whole && !byLink.length) return;
+  const values: Record<string, string> = whole
+    ? record
+    : Object.fromEntries(byLink.filter((k) => k in record).map((k) => [k, record[k]]));
   const nodes = new Map(payload.graph.nodes.map((n) => [n.id, n]));
   const owned = new Set(
     (payload.graph.relationships || [])
       .filter((e) => e.type === 'CONTAINS' && e.from === screenId)
       .map((e) => e.to),
   );
+  for (const element of Array.from(doc.querySelectorAll('[data-st-choice]'))) {
+    const [property, operator, literal, yes, no] = JSON.parse(
+      element.getAttribute('data-st-choice')!,
+    );
+    const value = values[norm(String(property).split('.').pop()!)];
+    if (value !== undefined)
+      element.textContent = (value === literal) === ['eq', '=='].includes(operator) ? yes : no;
+  }
   for (const element of Array.from(doc.querySelectorAll('[data-st-component-id]'))) {
     const node: GraphNode | undefined = nodes.get(element.getAttribute('data-st-component-id')!);
     if (!node || !owned.has(node.id) || node.attributes.repeated === 'true') continue;
     const a = node.attributes;
     if (a.kind === 'DISPLAY_FIELD' && a.property) {
-      const value = record[norm(a.property.split('.').pop()!)];
+      const value = values[norm(a.property.split('.').pop()!)];
       if (value === undefined && !/\}[^]*\$\{/.test(a.expression || '')) continue;
       const choice = TERNARY.exec(a.expression || '');
       if (choice && choice[1] === a.property) {
@@ -152,7 +220,7 @@ export function applyJourney(
         for (const [, part] of (a.expression || '').matchAll(/\$\{([\w.]+)\}/g)) {
           const at = text.indexOf(sample(part), cursor);
           if (at < 0) break;
-          const known = record[norm(part.split('.').pop()!)];
+          const known = values[norm(part.split('.').pop()!)];
           const shown = known ?? sample(part);
           text = text.slice(0, at) + shown + text.slice(at + sample(part).length);
           cursor = at + shown.length;
@@ -168,7 +236,7 @@ export function applyJourney(
     // Inputs the server fills from its model (Spring form tags) show the journey's values.
     const name = element.getAttribute('name');
     if (!name || !a.model || !typed(element)) continue;
-    const value = record[norm(name)];
+    const value = values[norm(name)];
     if (value === undefined) continue;
     if (element.localName === 'select') {
       const select = element as HTMLSelectElement;

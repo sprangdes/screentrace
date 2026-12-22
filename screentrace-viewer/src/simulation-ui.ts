@@ -5,7 +5,7 @@ import { previewElement, previewSelector, registerPreviewClone } from './preview
 import { Payload, ElementRecord } from './contracts';
 import { element } from './text';
 import { revealInPreview } from './reveal';
-import { rememberSubmission } from './journey-data';
+import { rememberRequest, rememberSubmission } from './journey-data';
 import { planRunner } from './plan-host';
 import { plansFor } from './page-plan';
 
@@ -802,6 +802,7 @@ export function attachSimulation(
             ? (node as HTMLButtonElement).form
             : null;
       if (submitted) rememberSubmission(submitted);
+      else if (node.localName === 'a') rememberRequest(payload, record?.graphComponentId, node);
       setModelFeedback(payload, destination, effect.feedback ?? {});
       setSubmittedValues(payload, destination, effect.inputProjection ?? {}, node);
       options.focus(

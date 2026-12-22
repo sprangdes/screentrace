@@ -1,6 +1,6 @@
 import { Payload } from './contracts';
 
-/** Roles named by the application's own access rules (ADR 0194), with the names its pages use. */
+/** Roles named by the application's own access rules (ADR 0195), with the names its pages use. */
 export function previewRoles(payload: Payload): Map<string, string> {
   const roles = new Map<string, string>();
   for (const node of payload.graph.nodes)

@@ -488,7 +488,7 @@ public final class ScriptSources {
             int end = MarkupTag.indexOfIgnoreCase(source, "</script", tag.end() + 1);
             String type = tag.attribute("type");
             if (end >= 0 && type != null && type.matches("text/(?:html|template|x-[\\w-]+)"))
-              // Markup the page copies later: its handlers run on the copies (ADR 0191).
+              // Markup the page copies later: its handlers run on the copies (ADR 0192).
               for (var inner : MarkupTag.scan(source.substring(tag.end() + 1, end)))
                 for (var attr : inner.attributes().entrySet())
                   if (!inner.closing() && attr.getKey().matches("on[a-z]{3,20}"))

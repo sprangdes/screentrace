@@ -54,7 +54,7 @@ function moduleRoots(projectRoot, webRoot) {
   return roots;
 }
 
-/** Spring's and JSTL's default bundle, `messages.properties` on the classpath (ADR 0193). */
+/** Spring's and JSTL's default bundle, `messages.properties` on the classpath (ADR 0194). */
 export async function loadSpringMessageCatalog(projectRoot, webRoot) {
   for (const root of moduleRoots(projectRoot, webRoot))
     try {

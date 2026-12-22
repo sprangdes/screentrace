@@ -252,7 +252,7 @@ export async function packStandaloneDocuments(root, manifest) {
         }
         continue;
       }
-      // A link inside the page keeps its fragment as data: page plans read it (ADR 0191).
+      // A link inside the page keeps its fragment as data: page plans read it (ADR 0192).
       if (name === 'a' && /^#[\w-]+$/.test(attrs.href || '')) attrs['data-st-anchor'] = attrs.href;
       for (const key of Object.keys(attrs)) {
         if (

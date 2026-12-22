@@ -1592,7 +1592,7 @@ try {
         }
         show('');
       };
-      // The page as one role sees it (ADR 0194); offered only when the application names roles.
+      // The page as one role sees it (ADR 0195); offered only when the application names roles.
       const roleSwitch = element('select', undefined, 'preview-role');
       roleSwitch.dataset.previewRole = 'true';
       roleSwitch.setAttribute('aria-label', '以哪個角色檢視');
@@ -1623,7 +1623,7 @@ try {
         const doc = frame?.contentDocument;
         if (doc && current) applyTrust(doc, current);
       };
-      /** Content this place shows instead when the page has other data (ADR 0193). */
+      /** Content this place shows instead when the page has other data (ADR 0194). */
       const offerAlternatives = (doc: Document) => {
         const groups = new Map<string, HTMLElement[]>();
         doc.querySelectorAll<HTMLElement>('[data-st-alternative]').forEach((n) => {

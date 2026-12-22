@@ -447,7 +447,7 @@ final class SpringSecurityProcessors {
             proof));
     var attrs = new TreeMap<String, String>();
     attrs.put("processor", login ? "authentication" : "logout");
-    // With both results configured, no branch of the filter is left unknown (ADR 0193).
+    // With both results configured, no branch of the filter is left unknown (ADR 0194).
     if (login && (target == null || failure == null)) attrs.put("unresolvedReturnCount", "1");
     if (target != null) attrs.put("successUrl", target.trim());
     if (failure != null) attrs.put("failureUrl", failure.trim());

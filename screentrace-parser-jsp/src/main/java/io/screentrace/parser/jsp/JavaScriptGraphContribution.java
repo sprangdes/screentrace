@@ -390,7 +390,7 @@ public final class JavaScriptGraphContribution {
   }
 
   /**
-   * Page plans (ADR 0191) belong to the screen whose scripts they come from, sorted so the same
+   * Page plans (ADR 0192) belong to the screen whose scripts they come from, sorted so the same
    * source always gives the same attribute.
    */
   private static void attachPagePlans(JsonNode plans, Map<String, GraphNode> nodes)

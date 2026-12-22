@@ -8,7 +8,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // A small library application: what a person does on its pages must have the same visible result in
-// the offline report (ADR 0191–0194). The target is only read; the report's browser is the test's.
+// the offline report (ADR 0192–0195). The target is only read; the report's browser is the test's.
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 const { chromium } = createRequire(path.join(repo, 'screentrace-capture/package.json'))('playwright');
 const root = mkdtempSync(path.join(tmpdir(), 'screentrace-interaction-'));
@@ -84,6 +84,25 @@ before(async () => {
     }`,
   );
   java(
+    'LoanForm',
+    `public class LoanForm {
+      private String medium = "BOOK";
+      public String getMedium() { return medium; }
+      public void setMedium(String v) { medium = v; }
+    }`,
+  );
+  java(
+    'Files',
+    `import java.net.URLEncoder;
+    import javax.servlet.http.HttpServletResponse;
+    public final class Files {
+      static void send(HttpServletResponse response, String name) throws java.io.IOException {
+        response.setHeader("Content-Disposition", "attachment; filename*=UTF-8''" + URLEncoder.encode(name, "UTF-8"));
+        response.getWriter().write("a,b");
+      }
+    }`,
+  );
+  java(
     'ShelfService',
     `import org.springframework.stereotype.Service;
     @Service public class ShelfService {
@@ -115,6 +134,17 @@ before(async () => {
       public String gaveBack(RedirectAttributes flash) {
         flash.addFlashAttribute("notice", "Book returned.");
         return "redirect:/";
+      }
+      @RequestMapping(value = "/loan", method = RequestMethod.GET)
+      public String loan(@RequestParam(value = "kind", defaultValue = "BOOK") String kind, Model m) {
+        LoanForm loan = new LoanForm();
+        if ("DISC".equals(kind)) loan.setMedium(kind);
+        m.addAttribute("loan", loan);
+        return "loan";
+      }
+      @RequestMapping(value = "/export", method = RequestMethod.GET)
+      public void export(javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
+        Files.send(response, "readers.csv");
       }
       @RequestMapping(value = "/picker", method = RequestMethod.GET) public String picker() { return "picker"; }
     }`,
@@ -176,6 +206,7 @@ before(async () => {
     'home',
     `<c:if test="@{not empty notice}"><p class="notice"><c:out value="@{notice}"/></p></c:if>
     <a href="<c:url value='/reader'/>">new reader</a> <a href="<c:url value='/return'/>">return book</a>
+    <a href="<c:url value='/loan?kind=DISC'/>">borrow a disc</a> <a href="<c:url value='/export'/>">export readers</a>
     <button type="button" id="more">more</button><p id="details" style="display:none">Opening hours</p>
     <button type="button" id="pick">pick code</button><input id="code">
     <button type="button" onclick="addRow()">add row</button><div id="rows"></div>
@@ -189,6 +220,12 @@ before(async () => {
       <input id="card" name="card"><form:input path="name" id="name" required="required"/><form:errors path="name" cssClass="wrong"/>
       <button>save reader</button></form:form>`,
     'reader',
+  );
+  page(
+    'loan',
+    `<p id="medium">@{loan.medium eq 'BOOK' ? 'Paper book' : 'Audio disc'}</p>
+    <c:url var="other" value="/loan"><c:param name="kind" value="@{loan.medium eq 'BOOK' ? 'DISC' : 'BOOK'}"/></c:url>
+    <a href="<c:out value='@{other}'/>">switch to @{loan.medium eq 'BOOK' ? 'disc' : 'book'}</a>`,
   );
   page(
     'giveback',
@@ -305,6 +342,24 @@ test('a form check stops with its own message, then the request goes on', async 
   await at('reader');
   assert.equal(await app.locator('.wrong').innerText(), 'Enter the reader name.');
   await tab.close();
+});
+
+test("a link's parameters decide what the next page says", async () => {
+  const { app, at } = await open('home');
+  await app.getByText('borrow a disc').click();
+  await at('loan');
+  assert.equal(await app.locator('#medium').innerText(), 'Audio disc');
+  await app.getByText('switch to book').click();
+  await app.locator('#medium', { hasText: 'Paper book' }).waitFor();
+  await app.getByText('switch to disc').click();
+  await app.locator('#medium', { hasText: 'Audio disc' }).waitFor();
+});
+
+test('a file the browser saves leaves the page where it is', async () => {
+  const { app, at, status } = await open('home');
+  await app.getByText('export readers').click();
+  await status.getByText('下載檔案：readers.csv').waitFor();
+  await at('home');
 });
 
 test('a blank required field stops the form as a browser does', async () => {

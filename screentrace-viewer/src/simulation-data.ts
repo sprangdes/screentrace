@@ -227,7 +227,7 @@ export function projectSimulationData(payload: Payload, id: string, doc: Documen
     } else node.textContent = value;
   }
   const feedback = modelFeedback.get(payload)?.get(id);
-  // Content shown only with a handler's message appears with that outcome (ADR 0193).
+  // Content shown only with a handler's message appears with that outcome (ADR 0194).
   for (const node of doc.querySelectorAll<HTMLElement>('[data-st-message-if]')) {
     const shown = !!feedback?.[node.dataset.stMessageIf!];
     if (shown) node.removeAttribute('data-st-state');

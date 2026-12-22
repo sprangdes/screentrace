@@ -245,7 +245,7 @@ export function annotateConditions(source, truth = () => undefined, unsure = () 
               ? test
               : `otherwise（前述條件皆不成立：${choose?.seen.join(' | ') || '未知條件'}）`;
           // `not empty X` assumed false only because X is unknown: its content stays in the page as the
-          // other thing this place can show (ADR 0193).
+          // other thing this place can show (ADR 0194).
           const other =
             kind === 'when' && truth(test) === false && unsure(test)
               ? test.replace(/^\$\{(.*)}$/, '$1').trim()
@@ -272,7 +272,7 @@ export function annotateConditions(source, truth = () => undefined, unsure = () 
         if (token.selfClosing) stack.pop();
         return '';
       }
-      // Spring Security's authorize tag: its content belongs to the roles it names (ADR 0194).
+      // Spring Security's authorize tag: its content belongs to the roles it names (ADR 0195).
       if (/^(?:sec|security):authorize$/.test(token.name || '')) {
         if (token.closing) {
           const index = stack.findLastIndex((s) => s.kind === 'authorize');
@@ -475,7 +475,7 @@ export function convertControls(source) {
       const name = t.name.split(':')[1],
         tag = controls[name];
       if (t.name === 'form:errors' && !t.closing) {
-        // Where a rejected field's message goes; the report fills it for that outcome (ADR 0193).
+        // Where a rejected field's message goes; the report fills it for that outcome (ADR 0194).
         const a = attributes(t.text);
         const slot = add('<span>', {
           'data-st-error-for': a.path || '*',
@@ -527,7 +527,7 @@ export function convertControls(source) {
 }
 
 /**
- * Marks what a page says about an outcome (ADR 0193): the printed value of a message attribute, and
+ * Marks what a page says about an outcome (ADR 0194): the printed value of a message attribute, and
  * the content shown only when that attribute is set.
  */
 export function annotateMessages(source, keys) {
@@ -574,7 +574,7 @@ export function annotateMessages(source, keys) {
     .join('');
 }
 
-export { attributes as markupAttributes };
+export { attributes as markupAttributes, add as addMarkupAttributes };
 function attributeSpans(text) {
   const spans = [];
   let i = /^<\s*[^\s/>]+/.exec(text)?.[0].length || 0;
