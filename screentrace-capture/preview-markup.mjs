@@ -498,7 +498,8 @@ export function convertControls(source) {
       let text = t.text
         .replace(new RegExp(`^<\\s*${t.name}`), `<${tag}`)
         .replace(/\b(?:path|property)\s*=/g, 'name=')
-        .replace(/\bstyleClass\s*=/gi, 'class=')
+        .replace(/\b(?:styleClass|cssClass)\s*=/gi, 'class=')
+        .replace(/\bcssStyle\s*=/gi, 'style=')
         .replace(/\bstyleId\s*=/gi, 'id=');
       const a = attributes(t.text);
       if (name === 'form' && !('method' in a)) text = add(text, { method: 'post' });

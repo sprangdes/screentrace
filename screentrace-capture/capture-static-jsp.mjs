@@ -616,7 +616,11 @@ function placeholder(expression) {
   )
     return '1';
   if (/\.\w*(?:At|Date|_at|_date)$/.test(value) && !/birthDate$/.test(value)) return '2026/01/01';
-  if (/(^|[._])(premium|amount|total|price|fee)$/i.test(value)) return '1,000';
+  if (
+    /(^|[._])(premium|amount|total|price|fee)$/i.test(value) ||
+    /[a-z](Premium|Amount|Total|Price|Fee)$/.test(value)
+  )
+    return '1,000';
   if (value.includes('pageContext')) return '';
   if (/\.id$/.test(value)) return '1';
   if (/\.(firstName|givenName)$/.test(value)) return 'Alex';
@@ -820,7 +824,7 @@ function annotateLinkQueries(source) {
     .join('');
 }
 
-/** A search form opens empty: its text fields repeat the last search, which has not happened yet. */
+/** A search form opens empty: its fields repeat the last search, which has not happened yet. */
 function blankSearchFields(source) {
   let search = false;
   return markupTokens(source)
@@ -828,6 +832,11 @@ function blankSearchFields(source) {
       if (token.name === 'form')
         search =
           !token.closing && (markupAttributes(token.text).method || 'get').toLowerCase() === 'get';
+      if (search && token.name === 'option' && !token.closing)
+        return token.text.replace(
+          /\$\{[^}]*\?\s*(['"])\s*selected[^'"]*\1\s*:\s*(['"])\s*\2\s*\}/g,
+          '',
+        );
       if (!search || token.name !== 'input' || token.closing) return token.text;
       const { type = 'text', value } = markupAttributes(token.text);
       return ['text', 'search', 'date', 'number', 'tel', 'email'].includes(type.toLowerCase()) &&

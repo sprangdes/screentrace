@@ -135,7 +135,11 @@ function sample(expression: string): string {
   const value = expression.replace(/^(?:session|request|application|page)Scope\./, '');
   if (/(?:^|\.)(?:page|pageNo|pageCount|totalPages|count|size)$/.test(value)) return '1';
   if (/\.\w*(?:At|Date|_at|_date)$/.test(value) && !/birthDate$/.test(value)) return '2026/01/01';
-  if (/(^|[._])(premium|amount|total|price|fee)$/i.test(value)) return '1,000';
+  if (
+    /(^|[._])(premium|amount|total|price|fee)$/i.test(value) ||
+    /[a-z](Premium|Amount|Total|Price|Fee)$/.test(value)
+  )
+    return '1,000';
   if (/\.id$/.test(value)) return '1';
   if (/\.(firstName|givenName)$/.test(value)) return 'Alex';
   if (/\.lastName$/.test(value)) return 'Johnson';

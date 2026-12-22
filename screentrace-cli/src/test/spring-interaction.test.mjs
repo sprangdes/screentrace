@@ -271,7 +271,7 @@ before(async () => {
   page('picker', `<button type="button" onclick="window.opener.picked('QX7'); window.close();">choose QX7</button>`);
   page(
     'reader',
-    `<form:form modelAttribute="form" method="post" action="@{pageContext.request.contextPath}/reader" onsubmit="return checkReader()">
+    `<form:form modelAttribute="form" method="post" action="@{pageContext.request.contextPath}/reader" onsubmit="return checkReader()" cssClass="wide">
       <input id="card" name="card"><form:input path="name" id="name" required="required"/><form:errors path="name" cssClass="wrong"/>
       <button>save reader</button></form:form>`,
     'reader',
@@ -308,9 +308,10 @@ before(async () => {
   page('problem', `<p id="reason"><c:out value="@{reason}"/></p>`);
   page(
     'books',
-    `<form method="get" action="<c:url value='/staff/books'/>"><input id="title" name="title" value="<c:out value='@{title}'/>"><button>find</button></form>
+    `<form method="get" action="<c:url value='/staff/books'/>"><input id="title" name="title" value="<c:out value='@{title}'/>">
+      <select id="genre" name="genre"><option value="">any</option><option value="A" @{genre eq 'A' ? 'selected' : ''}>art</option><option value="B" @{genre eq 'B' ? 'selected' : ''}>biology</option></select><button>find</button></form>
     <table><tbody><c:forEach items="@{books}" var="b"><tr id="book-@{b.shelf_code}"><td class="shelf"><c:out value="@{b.shelf_code}"/></td>
-      <td class="keeper">@{empty b.keeper_name ? 'nobody' : b.keeper_name}</td></tr></c:forEach></tbody></table>
+      <td class="keeper">@{empty b.keeper_name ? 'nobody' : b.keeper_name}</td><td class="fee">@{b.lateFee}</td></tr></c:forEach></tbody></table>
     <form method="post" action="<c:url value='/staff/books/retire'/>"><input name="code"><button>retire book</button></form>`,
   );
   mkdirSync(path.join(root, '.screentrace'), { recursive: true });
@@ -400,6 +401,7 @@ test('a window the page opens can hand a value back', async () => {
 
 test('a form check stops with its own message, then the request goes on', async () => {
   const { app, at, status, tab } = await open('reader');
+  assert.equal(await app.locator('form.wide').count(), 1);
   await press(app, 'save reader');
   await app.getByText('Card must look like AB123.').waitFor();
   await app.locator('.simulation-modal button').first().click();
@@ -479,8 +481,10 @@ test('a call shows the message its response carries, and the one it fails with',
 test('a list opens unsearched and names its sample values by property', async () => {
   const { app } = await open('books');
   assert.equal(await app.locator('#title').inputValue(), '');
+  assert.equal(await app.locator('#genre').inputValue(), '');
   assert.equal(await app.locator('.shelf').first().innerText(), 'ShelfCode');
   assert.equal(await app.locator('.keeper').first().innerText(), 'KeeperName');
+  assert.equal(await app.locator('.fee').first().innerText(), '1,000');
   assert.equal(await app.locator('#book-ShelfCode').count(), 1);
 });
 
