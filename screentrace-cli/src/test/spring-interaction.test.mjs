@@ -30,6 +30,8 @@ ${script && `<script src="@{pageContext.request.contextPath}/js/${script}.js"></
 </head><body><h1>${name}</h1>${text}</body></html>`,
   );
 let graph, browser, report;
+const first = [],
+  again = [];
 
 before(async () => {
   file(
@@ -256,7 +258,7 @@ before(async () => {
     path.join(root, '.screentrace', 'config.json'),
     JSON.stringify({ projectRoot: path.dirname(source), outputRoot: output }),
   );
-  const run = spawnSync(
+  const analyze = () => spawnSync(
     'java',
     [
       '-Duser.home=' + root,
@@ -269,8 +271,13 @@ before(async () => {
     ],
     { cwd: repo, encoding: 'utf8', timeout: 90_000 },
   );
-  assert.equal(run.status, 0, run.error?.message || run.stderr);
-  graph = JSON.parse(readFileSync(path.join(output, 'library/application-graph.json'), 'utf8'));
+  const read = () => readFileSync(path.join(output, 'library/application-graph.json'), 'utf8');
+  for (const text of [first, again]) {
+    const run = analyze();
+    assert.equal(run.status, 0, run.error?.message || run.stderr);
+    text.push(read());
+  }
+  graph = JSON.parse(again[0]);
   report = pathToFileURL(path.join(output, 'library/report/screentrace-report.html')).href;
   browser = await chromium.launch();
 });
@@ -299,6 +306,8 @@ const open = async (name) => {
   return { tab, at, app: tab.frameLocator('iframe').first(), status: tab.locator('.prototype-status').first() };
 };
 const press = (app, name) => app.getByRole('button', { name, exact: true }).first().click();
+
+test('the same source gives the same graph', () => assert.equal(again[0], first[0]));
 
 test('page scripts change the page as written', async () => {
   const { app } = await open('home');

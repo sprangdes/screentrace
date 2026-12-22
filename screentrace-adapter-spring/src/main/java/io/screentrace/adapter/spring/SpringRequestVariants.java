@@ -28,7 +28,11 @@ import java.util.regex.Pattern;
  * not proven reach both and keep the mode chosen earlier in the journey in the report.
  */
 final class SpringRequestVariants {
-  private static final ObjectMapper JSON = new ObjectMapper();
+  private static final ObjectMapper JSON =
+      new ObjectMapper()
+          // Written into the graph: the same source must give the same text (C3).
+          .configure(
+              com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
   static final String PARSER = "SpringModelFacts";
   private static final Pattern EMPTY_TEST =
       Pattern.compile("empty\\s+([A-Za-z_]\\w*)\\.([A-Za-z_]\\w*)");
