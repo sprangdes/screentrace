@@ -9,6 +9,8 @@ export interface Intent {
   uncheckedRequired?: boolean;
   dialogIds?: string[];
   componentId?: string;
+  /** The page plan already played the element's scripts; only its own action is left (ADR 0191). */
+  planned?: boolean;
 }
 export type SimulationReason =
   | 'NO_GRAPH_COMPONENT'
@@ -237,6 +239,23 @@ function serverRules(payload: Payload, endpoint: string): Rule[] {
       return false;
     }
   });
+}
+/** Where a request to this endpoint leads: one screen, or the possible ones to choose from. */
+export function screenOutcomes(payload: Payload, endpoint: string): Effect {
+  const node = payload.graph.nodes.find((n) => n.id === endpoint);
+  return finalize(
+    effect(
+      payload,
+      {
+        id: '',
+        type: node?.attributes.httpMethod === 'POST' ? 'SUBMIT_FORM' : 'NAVIGATE',
+        evidence: [],
+      } as unknown as Behavior,
+      endpoint,
+      { tag: 'a' },
+      'INFERRED',
+    ),
+  );
 }
 export function staticAction(b: Behavior): Effect | undefined {
   for (const proof of b.evidence || [])
@@ -655,7 +674,11 @@ function simulateRaw(
   )
     return { ...unknown(), reason: 'NO_GRAPH_COMPONENT' };
   const all = componentBehaviors(payload, component),
-    behaviors = all.filter((b) => applicable(b, intent));
+    behaviors = all.filter(
+      (b) =>
+        applicable(b, intent) &&
+        !(intent.planned && b.evidence?.some((e) => e.parser === 'AcornStaticAnalyzer')),
+    );
   const effects: Effect[] = [];
   for (const b of behaviors) {
     const action = staticAction(b);

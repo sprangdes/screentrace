@@ -1624,6 +1624,12 @@ try {
           focus: (target, notice) => openScreen(target, { notice, refresh: true, simulated: true }),
           api: (target) => showApi(target),
           thumbnail,
+          html: previewHtml,
+          back: () => {
+            rememberInputs();
+            const visit = history.move(-1, viewerScroll());
+            if (visit) openScreen(visit.screenId, { push: false });
+          },
         });
         setTimeout(() => {
           if (current === id) prepare(nextUndecidedId());

@@ -1040,6 +1040,17 @@ function rewriteAssetUrls(source) {
         : _;
     });
 }
+/**
+ * Scripts leave the preview, except markup templates (`type="text/template"`): they are data the
+ * page copies, kept as an inert `<template>` so a page plan can use them (ADR 0191).
+ */
+function inertTemplates(script) {
+  const open = script.match(/^<script\b([^>]*)>/i);
+  const type = /\btype\s*=\s*["']?(?:text\/(?:html|template|x-[\w-]+)|x-tmpl[\w-]*)["']?/i;
+  if (!open || !type.test(open[1])) return '';
+  const id = /\bid\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i.exec(open[1])?.[0] ?? '';
+  return `<template ${id}>${script.slice(open[0].length).replace(/<\/script\s*>$/i, '')}</template>`;
+}
 function htmlControls(source) {
   return source
     .replace(/<c:url\b[^>]*?\bvalue\s*=\s*(["'])(.*?)\1[^>]*\/>/gi, '$2')
@@ -1073,11 +1084,15 @@ function htmlControls(source) {
     .replace(/<\/spring:(?:bind|message)>/g, '')
     .replace(/<jsp:(?:body|attribute)[^>]*>/g, '')
     .replace(/<\/jsp:(?:body|attribute)>/g, '')
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, inertTemplates)
     .replace(/<(?:iframe|object|embed|base)\b[^>]*>[\s\S]*?<\/(?:iframe|object|embed)\s*>/gi, '')
     .replace(/<(?:iframe|object|embed|base)\b[^>]*\/?>/gi, '')
     .replace(/<meta\b(?=[^>]*http-equiv\s*=\s*["']?refresh)[^>]*>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(\s+)on([a-z]+)(\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))/gi, '$1data-st-on-$2$3')
+    .replace(
+      /(\s+)href(\s*=\s*)(["'])\s*javascript:(?!\s*(?:void\s*\(?\s*0\s*\)?)?\s*;?\s*\3)([\s\S]*?)\3/gi,
+      '$1data-st-on-href$2$3$4$3',
+    )
     .replace(
       /\s+(href|src|action|formaction|xlink:href)\s*=\s*(["'])\s*(?:javascript:|file:|https?:|data:text\/html)[\s\S]*?\2/gi,
       '',
@@ -1234,8 +1249,8 @@ async function renderJsp(screen) {
   if (!HEAD_TAG.test(source)) source = source.replace(/<html\b[^>]*>/i, '$&<head></head>');
   source = source.replace(HEAD_TAG, (head) => head + CSP_META);
   source = source
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, inertTemplates)
+    .replace(/(\s)on([a-z]+)(\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))/gi, '$1data-st-on-$2$3');
   if (previewV2) {
     source = source.replace(
       HEAD_TAG,

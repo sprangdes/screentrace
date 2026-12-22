@@ -6,6 +6,8 @@ import { Payload, ElementRecord } from './contracts';
 import { element } from './text';
 import { revealInPreview } from './reveal';
 import { rememberSubmission } from './journey-data';
+import { planRunner } from './plan-host';
+import { plansFor } from './page-plan';
 
 const operable = 'a,button,form,select,input,textarea';
 const eventElement = (target: EventTarget | null): Element | null => {
@@ -56,6 +58,7 @@ export function simulateElement(
   dialogIds = [...dialogRecords(payload, id, node.ownerDocument).keys()],
   componentId?: string,
   event?: string,
+  planned?: boolean,
 ) {
   const own = previewElement(payload, id, node),
     attributes = payload.graph.nodes.find((n) => n.id === own?.graphComponentId)?.attributes,
@@ -117,6 +120,7 @@ export function simulateElement(
     dialogIds,
     componentId,
     event,
+    planned,
   });
   return {
     ...(!result.possible && editableInput(target) ? { ...result, reason: undefined } : result),
@@ -136,8 +140,13 @@ export function elementSimulationAssessment(
     record: _record,
     ...result
   } = simulateElement(payload, id, node, dialogIds);
+  if (!result.possible && scripted(payload, id, node))
+    return { ...result, possible: true, reason: undefined };
   return result;
 }
+
+const scripted = (payload: Payload, id: string, node: Element) =>
+  ['click', 'change', 'submit'].some((event) => plansFor(payload, id, node, event).length);
 
 export const unknownDestination = '無法確定前往哪個畫面';
 
@@ -145,6 +154,15 @@ export interface SimulationOptions {
   focus: (id: string, notice?: string) => void;
   api: (id: string) => void;
   thumbnail: (id: string) => string | undefined;
+  /** Preview markup of a screen, for the windows and fragments a page opens. */
+  html: (id: string) => string;
+  back: () => void;
+  /** Set for a preview shown as a popup window: how it reaches the page that opened it. */
+  window?: {
+    close: () => void;
+    opener: (name: string, args: unknown[]) => Promise<void>;
+    openerReload: () => void;
+  };
 }
 
 /** Wires clicks inside the static preview: navigate, open dialogs, show API calls, or offer the possible destinations. */
@@ -168,7 +186,7 @@ export function attachSimulation(
     '[data-simulation-capable]{cursor:pointer!important}[data-simulation-capable]:hover,[data-simulation-capable]:focus-visible{outline:2px solid #2347c5!important;outline-offset:2px}';
   doc.head?.append(style);
   for (const node of doc.querySelectorAll(operable))
-    if (simulateElement(payload, id, node, dialogIds).possible)
+    if (simulateElement(payload, id, node, dialogIds).possible || scripted(payload, id, node))
       (node as HTMLElement).dataset.simulationCapable = 'true';
   const closePicker = () => {
     picker?.remove();
@@ -737,12 +755,83 @@ export function attachSimulation(
     }
     say(unknownDestination);
   };
-  const submit = (form: HTMLFormElement, submitter: Element | null = null) => {
+  let popupClose: (() => void) | undefined;
+  /** A window the page opens: the target screen's own preview, in front of the page. */
+  const openWindow = (target: string, url: string) => {
+    popupClose?.();
+    const panel = element('section', undefined, 'simulation-window'),
+      bar = element('header'),
+      shut = element('button', '關閉視窗'),
+      scroll = element('div', undefined, 'prototype-scroll'),
+      inner = element('iframe');
+    panel.dataset.stSimulationUi = 'true';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', '彈出視窗');
+    shut.type = 'button';
+    shut.dataset.popupClose = 'true';
+    bar.append(element('strong', '彈出視窗'), element('code', url), shut);
+    inner.dataset.popup = target;
+    inner.setAttribute('sandbox', 'allow-same-origin');
+    inner.title = '彈出視窗';
+    scroll.append(inner);
+    panel.append(bar, scroll, element('div', undefined, 'prototype-status'));
+    const dismiss = () => {
+      panel.remove();
+      popupClose = undefined;
+    };
+    popupClose = dismiss;
+    shut.onclick = dismiss;
+    inner.onload = () => {
+      if (!inner.contentDocument?.body || !inner.getAttribute('srcdoc')) return;
+      inner.style.height = `${Math.max(200, inner.contentDocument.documentElement.scrollHeight)}px`;
+      attachSimulation(payload, inner.dataset.popup!, inner, panel, {
+        ...options,
+        focus: (next) => {
+          inner.dataset.popup = next;
+          inner.srcdoc = options.html(next);
+        },
+        back: dismiss,
+        window: {
+          close: dismiss,
+          opener: (name, args) => runner.call(name, args),
+          openerReload: () => options.focus(id, '已重新載入本頁'),
+        },
+      });
+    };
+    inner.srcdoc = options.html(target);
+    viewer.append(panel);
+    shut.focus();
+  };
+  const runner = planRunner({
+    payload,
+    id,
+    frame,
+    viewer,
+    render: (effect, node) => render(effect, previewElement(payload, id, node), node),
+    submitForm: (form) => {
+      const result = simulateElement(payload, id, form, dialogIds, undefined, undefined, true);
+      render(result.effect, result.record, form);
+    },
+    say: (parts) => status.replaceChildren(...parts.map((p) => (typeof p === 'string' ? element('span', p) : p))),
+    html: options.html,
+    openWindow,
+    closeWindow: options.window?.close,
+    opener: options.window?.opener,
+    openerReload: options.window?.openerReload,
+    reload: () => options.focus(id, '已重新載入本頁'),
+    back: options.back,
+  });
+  const submit = async (form: HTMLFormElement, submitter: Element | null = null) => {
+    const { planned, cancelled } = await runner.handle(form, 'submit');
+    if (cancelled) return;
     const result = simulateElement(
       payload,
       id,
       submitter && submitControl(submitter) ? submitter : form,
       dialogIds,
+      undefined,
+      undefined,
+      planned || (!!submitter && plansFor(payload, id, submitter, 'click').length > 0),
     );
     render(result.effect, result.record, submitter || form);
   };
@@ -751,23 +840,28 @@ export function attachSimulation(
     (event) => {
       event.preventDefault();
       const submission = event as SubmitEvent;
-      submit(
+      void submit(
         event.target as HTMLFormElement,
         submission.submitter?.nodeType === 1 ? submission.submitter : null,
       );
     },
     true,
   );
-  const click = (target: Element) => {
+  const click = async (target: Element) => {
     const form = (target as HTMLButtonElement).form;
+    const { planned, cancelled } = await runner.handle(target, 'click');
+    if (cancelled) return;
     if (submitControl(target) && form) {
-      submit(form, target);
+      await submit(form, target);
       return;
     }
-    const result = simulateElement(payload, id, target, dialogIds);
+    const result = simulateElement(payload, id, target, dialogIds, undefined, undefined, planned);
+    // The scripts were everything this element does, unless it also has a destination of its own.
+    if (planned && !result.possible) return;
     render(result.effect, result.record, target);
   };
-  const change = (node: Element, event = 'change') => {
+  const change = async (node: Element, event = 'change') => {
+    if ((await runner.handle(node, event)).planned) return;
     const record = previewElement(payload, id, node);
     if (
       !(node.localName === 'select' && event === 'change') &&
@@ -810,7 +904,7 @@ export function attachSimulation(
       type,
       (event) => {
         const node = eventElement(event.target);
-        if (node) change(node, type);
+        if (node) void change(node, type);
       },
       true,
     );
@@ -825,17 +919,17 @@ export function attachSimulation(
         ['submit', 'image'].includes(target.getAttribute('type') || ''))
     )
       event.preventDefault();
-    click(target);
+    void click(target);
   });
-  doc.addEventListener('change', (event) => change(event.target as Element));
+  doc.addEventListener('change', (event) => void change(event.target as Element));
   doc.addEventListener('scroll', closePicker);
   if (needsSimulationSurface())
     surface = simulationSurface(
       frame,
       () => {},
-      click,
-      submit,
-      change,
+      (node) => void click(node),
+      (form: HTMLFormElement) => void submit(form),
+      (node: Element, type?: string) => void change(node, type),
       () => close?.(),
     );
   return {
@@ -844,7 +938,11 @@ export function attachSimulation(
         closePicker();
         return true;
       }
-      if (!close) return false;
+      if (popupClose) {
+        popupClose();
+        return true;
+      }
+      if (!close) return runner.closeDialog();
       close();
       return true;
     },
