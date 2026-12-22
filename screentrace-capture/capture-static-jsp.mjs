@@ -754,6 +754,49 @@ function stripJstlUrlDefinitions(source) {
     .join('');
 }
 
+/**
+ * A list whose rows offer different actions by their own data (`${n.enabled ? '停用' : '啟用'}`)
+ * shows two sample rows, one for each side, so both actions can be followed (ADR 0193).
+ */
+function contrastRows(source) {
+  const tokens = markupTokens(source);
+  let result = '',
+    cursor = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const begin = tokens[i];
+    if (begin.name !== 'c:foreach' || begin.closing || begin.selfClosing || begin.start < cursor)
+      continue;
+    const variable = markupAttributes(begin.text).var;
+    if (!/^[A-Za-z_]\w*$/.test(variable || '')) continue;
+    const close = tokens.findIndex((token, at) => at > i && token.name === 'c:foreach');
+    if (close < 0 || !tokens[close].closing) continue;
+    const inner = tokens.slice(i + 1, close);
+    if (inner.find((token) => token.name && !token.name.includes(':'))?.name !== 'tr') continue;
+    const choice = new RegExp(
+      `\\$\\{\\s*([^?{}'"]*\\b${variable}\\.\\w[^?{}]*?)\\s*\\?\\s*(['"])([^'"\\\\{}]*)\\2\\s*:\\s*(['"])([^'"\\\\{}]*)\\4\\s*}`,
+      'g',
+    );
+    const differs = inner.some(
+      (token, at) =>
+        ['button', 'a'].includes(token.name) &&
+        !token.closing &&
+        !inner[at + 1]?.name &&
+        new RegExp(choice.source).test(inner[at + 1]?.text || ''),
+    );
+    if (!differs) continue;
+    const start = begin.start + begin.text.length,
+      body = source.slice(start, tokens[close].start);
+    result +=
+      source.slice(cursor, tokens[close].start) +
+      body.replace(
+        choice,
+        (_, guard, a, yes, b, no) => '${' + guard + ' ? ' + a + no + a + ' : ' + b + yes + b + '}',
+      );
+    cursor = tokens[close].start;
+  }
+  return result + source.slice(cursor);
+}
+
 function sampleFilteredRows(source, screen, sampleGuards) {
   const filter = (graph.behaviors || [])
     .filter((b) => b.triggerId === screen.id && b.event === 'load')
@@ -1125,7 +1168,7 @@ const HEAD_TAG = /<head(\s[^>]*)?>/i;
  * that state on the root element, so the screenshot and the default preview show the data state.
  */
 const pageStateCss = [
-  '[data-st-role-hidden]{display:none!important}',
+  '[data-st-role-hidden],[data-st-alternative-off]{display:none!important}',
   'html:not([data-st-show-state]) [data-st-state]{display:none!important}',
   ...['loading', 'error', 'empty'].map(
     (state) =>
@@ -1243,13 +1286,20 @@ async function renderJsp(screen) {
   if (previewV2) {
     source = stripJstlUrlDefinitions(source);
     const sampleGuards = new Set();
-    source = sampleFilteredRows(source, screen, sampleGuards);
+    source = contrastRows(sampleFilteredRows(source, screen, sampleGuards));
     source = convertControls(
       annotateMessages(
         annotateConditions(source, (guard) =>
           sampleGuards.has(guard)
             ? true
             : jspBoolean(guard.replace(/^\$\{(.*)}$/, '$1').trim(), modelFacts, !!stateField),
+          (guard) => {
+            const test = guard.replace(/^\$\{(.*)}$/, '$1').trim();
+            return (
+              /^(?:not\s+|!\s*)empty\s+[A-Za-z_][\w.]*$/.test(test) &&
+              jspBoolean(test, modelFacts, false) === undefined
+            );
+          },
         ),
         messageKeys,
       ),

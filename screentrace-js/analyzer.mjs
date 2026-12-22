@@ -1796,6 +1796,11 @@ export function analyze(request) {
           plans.push({ screenId: unit.screenId, ...details, ...compiled });
       });
     };
+    if (unit.event?.startsWith('template:')) {
+      // The copies made from this markup do not exist yet: only their plan is known (ADR 0191).
+      plan(parsed.ast, { event: unit.event.slice(9), selector: 'this', attr: unit.code, source: { file: unit.file, line: unit.line ?? 1 } });
+      continue;
+    }
     if (unit.event && unit.triggerId && unit.event !== 'load')
       plan(parsed.ast, { event: unit.event, selector: 'this', attr: unit.code, source: { file: unit.file, line: unit.line ?? 1 } });
     if (!globalFunctions.has(unit.screenId)) globalFunctions.set(unit.screenId, new Map());

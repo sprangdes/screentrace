@@ -7,6 +7,8 @@ export interface Intent {
   href?: string;
   valid?: boolean;
   uncheckedRequired?: boolean;
+  /** A required text field or list is still blank, so a browser would not send the form. */
+  blankRequired?: boolean;
   dialogIds?: string[];
   componentId?: string;
   /** The page plan already played the element's scripts; only its own action is left (ADR 0191). */
@@ -413,7 +415,9 @@ function withOutcomes(payload: Payload, endpoint: string, result: Effect): Effec
     .filter((o) => !o.main)
     .flatMap((o) =>
       o.to.flatMap((to) =>
-        screens(payload, to, []).filter((s) => s.kind === 'navigate' && s.targetId),
+        continueJourney(payload, screens(payload, to, [])).filter(
+          (s) => s.kind === 'navigate' && s.targetId,
+        ),
       ).slice(0, 1).map((target): Effect => {
         const feedback = outcomeFeedback(o),
           text = [...new Set(Object.values(feedback))].slice(0, 3).join('；');
@@ -445,7 +449,7 @@ function withOutcomes(payload: Payload, endpoint: string, result: Effect): Effec
   };
   return result.kind === 'navigate'
     ? attach(result)
-    : ['form', 'choices'].includes(result.kind)
+    : ['form', 'choices', 'invalid'].includes(result.kind)
       ? { ...result, choices: result.choices?.map(attach) }
       : result;
 }
@@ -461,9 +465,10 @@ function effect(
   intent: Intent,
   resolution: string,
 ): Effect {
+  const result = requestEffect(payload, b, targetId, intent, resolution);
   return ['NAVIGATE', 'SUBMIT_FORM'].includes(b.type)
-    ? withOutcomes(payload, targetId, requestEffect(payload, b, targetId, intent, resolution))
-    : requestEffect(payload, b, targetId, intent, resolution);
+    ? withOutcomes(payload, targetId, result)
+    : result;
 }
 function requestEffect(
   payload: Payload,
@@ -515,6 +520,7 @@ function requestEffect(
     transitions.length
       ? transitions.flatMap((edge) => screens(payload, edge.to, []))
       : screens(payload, targetId, requestPaths(targetId, trigger, b.evidence || [])),
+    transitions.length > 0,
   );
   if (!outcomes.length)
     return {
@@ -658,6 +664,17 @@ function requestEffect(
     expression: labelled ? undefined : b.expression,
     message: '有多個可能目的，請選擇；系統不會替你決定',
   };
+}
+/**
+ * The browser stops at a blank required field; the result once it is filled stays one click away.
+ * Only a single known result stops here: candidates stay listed as before (ADR 0085).
+ */
+function blankStop(intent: Intent, result: Effect): Effect {
+  const only =
+    result.kind === 'form' && result.choices?.length === 1 ? result.choices[0] : result;
+  return intent.blankRequired && only.kind === 'navigate' && only.resolution !== 'AMBIGUOUS'
+    ? { kind: 'invalid', message: '請填寫必填欄位；瀏覽器會停在本頁。', choices: [result] }
+    : result;
 }
 /**
  * The handler's unguarded return (no if, catch, switch or loop around it) is what the request does
@@ -953,7 +970,7 @@ export function simulate(
   record: Partial<ElementRecord> | undefined,
   intent: Intent,
 ): Effect {
-  return finalize(simulateRaw(payload, screenId, record, intent));
+  return finalize(blankStop(intent, finalize(simulateRaw(payload, screenId, record, intent))));
 }
 /** Compatibility view of the outcome produced by simulate; contains no separate policy. */
 export function canSimulate(effect: Effect): boolean {
@@ -1064,9 +1081,15 @@ function alternativeConditions(b: Behavior, ids: string[]): string[] | undefined
 
 /** Request modes (ADR 0186) of the latest screens of this simulated journey, e.g. a renewal. */
 let journey: Record<string, boolean> = {};
+let journeyStates: Record<string, string> = {};
 export function setJourney(payload: Payload, screens: string[]) {
   const nodes = new Map(payload.graph.nodes.map((n) => [n.id, n]));
   journey = {};
+  journeyStates = {};
+  for (const id of [...screens].reverse()) {
+    const { jspStateField: field, jspStateValue: value } = nodes.get(id)?.attributes || {};
+    if (field && value && !(field in journeyStates)) journeyStates[field] = value;
+  }
   for (const id of [...screens].reverse()) {
     const mode = requestMode(nodes.get(id));
     if (mode && !(mode.property in journey)) journey[mode.property] = mode.empty;
@@ -1087,7 +1110,7 @@ function requestMode(node: { attributes: Record<string, string> } | undefined) {
   }
 }
 /** Where a request may open either mode of a page, the journey's mode is the one it continues. */
-function continueJourney(payload: Payload, outcomes: Effect[]): Effect[] {
+function continueJourney(payload: Payload, outcomes: Effect[], moves = false): Effect[] {
   const nodes = new Map(payload.graph.nodes.map((n) => [n.id, n]));
   const family = (id?: string) => {
     const node = id ? nodes.get(id) : undefined;
@@ -1097,6 +1120,27 @@ function continueJourney(payload: Payload, outcomes: Effect[]): Effect[] {
     const mode = requestMode(id ? nodes.get(id) : undefined);
     return !!mode && mode.property in journey && journey[mode.property] === mode.empty;
   };
+  // A page with processing states is shown in the state this journey last saw it in.
+  const inState = (id?: string) => {
+    const node = id ? nodes.get(id) : undefined,
+      field = node?.attributes.jspStateField,
+      value = field ? journeyStates[field] : undefined;
+    if (!node || !value || node.attributes.jspStateValue === value) return undefined;
+    const base = node.attributes.stateVariantOf || node.id;
+    return payload.graph.nodes.find(
+      (n) =>
+        n.type === 'SCREEN' &&
+        n.attributes.jspStateField === field &&
+        n.attributes.jspStateValue === value &&
+        (n.id === base || n.attributes.stateVariantOf === base),
+    );
+  };
+  outcomes = moves ? outcomes : outcomes.map((outcome) => {
+    const state = outcome.kind === 'navigate' ? inState(outcome.targetId) : undefined;
+    return state
+      ? { ...outcome, targetId: state.id, label: `${state.name}（${state.attributes.jspStateLabel || state.attributes.jspStateValue}）` }
+      : outcome;
+  });
   return outcomes.filter((outcome) => {
     const home = family(outcome.targetId);
     if (!home || fits(outcome.targetId)) return true;

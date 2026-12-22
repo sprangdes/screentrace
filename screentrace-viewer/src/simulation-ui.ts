@@ -104,6 +104,11 @@ export function simulateElement(
         !field.closest('[hidden]') &&
         field.getClientRects().length > 0,
     );
+  const blankRequired =
+    !!submittedForm &&
+    !submittedForm.noValidate &&
+    !node.hasAttribute('formnovalidate') &&
+    blankFields(submittedForm).length > 0;
   const identity = target.getAttribute('data-st-component-id');
   if (
     !componentId &&
@@ -117,6 +122,7 @@ export function simulateElement(
     href: target.getAttribute('href') || undefined,
     valid: true,
     uncheckedRequired,
+    blankRequired,
     dialogIds,
     componentId,
     event,
@@ -149,6 +155,18 @@ const scripted = (payload: Payload, id: string, node: Element) =>
   ['click', 'change', 'submit'].some((event) => plansFor(payload, id, node, event).length);
 
 export const unknownDestination = '無法確定前往哪個畫面';
+
+/** Visible required text fields and lists a browser would refuse to send blank. */
+const blankFields = (form: HTMLFormElement) =>
+  Array.from(form.elements).filter(
+    (field): field is HTMLInputElement =>
+      field.matches(
+        'input[required]:not([type=checkbox],[type=radio],[type=hidden],:disabled),textarea[required]:not(:disabled),select[required]:not(:disabled)',
+      ) &&
+      !(field as HTMLInputElement).value &&
+      !field.hasAttribute('data-st-bound') &&
+      field.getClientRects().length > 0,
+  );
 
 export interface OutcomeChoice {
   label: string;
@@ -616,6 +634,11 @@ export function attachSimulation(
     status.replaceChildren();
     if (effect.kind === 'invalid') {
       say(effect.message || '請確認必填項目');
+      const next = effect.choices?.[0];
+      if (next)
+        status.append(
+          ...outcomeButtons([{ label: '填妥後的結果', run: () => render(next, record, node) }]),
+        );
       markRequired(node);
       return;
     }

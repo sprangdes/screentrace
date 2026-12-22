@@ -224,7 +224,7 @@ export function annotateSource(source, file, nodes = [], parentAnchor = '') {
     .join('');
 }
 
-export function annotateConditions(source, truth = () => undefined) {
+export function annotateConditions(source, truth = () => undefined, unsure = () => false) {
   const stack = [];
   return markupTokens(source)
     .map((token) => {
@@ -244,6 +244,13 @@ export function annotateConditions(source, truth = () => undefined) {
             kind === 'when'
               ? test
               : `otherwise（前述條件皆不成立：${choose?.seen.join(' | ') || '未知條件'}）`;
+          // `not empty X` assumed false only because X is unknown: its content stays in the page as the
+          // other thing this place can show (ADR 0193).
+          const other =
+            kind === 'when' && truth(test) === false && unsure(test)
+              ? test.replace(/^\$\{(.*)}$/, '$1').trim()
+              : undefined;
+          if (other && choose) choose.pending ??= other;
           const current = kind === 'when' ? truth(test) : true,
             previous = choose?.decisions || [],
             decision =
@@ -256,7 +263,11 @@ export function annotateConditions(source, truth = () => undefined) {
             choose?.seen.push(test);
             choose?.decisions.push(current);
           }
-          stack.push({ kind, condition, decision });
+          stack.push(
+            other && choose?.pending === other && !previous.includes(true)
+              ? { kind, other }
+              : { kind, condition, decision, instead: decision === true && choose?.pending },
+          );
         }
         if (token.selfClosing) stack.pop();
         return '';
@@ -301,10 +312,16 @@ export function annotateConditions(source, truth = () => undefined) {
         'data-st-condition',
         'data-st-state',
         'data-st-role-access',
+        'data-st-alternative',
+        'data-st-alternative-off',
       ]);
-      const text = access.length
-        ? add(plain, { 'data-st-role-access': JSON.stringify(access) })
-        : plain;
+      const other = stack.find((s) => s.other)?.other,
+        instead = stack.find((s) => s.instead)?.instead;
+      const text = add(plain, {
+        ...(access.length ? { 'data-st-role-access': JSON.stringify(access) } : {}),
+        ...(other || instead ? { 'data-st-alternative': other || instead } : {}),
+        ...(other ? { 'data-st-alternative-off': '' } : {}),
+      });
       const conditions = stack
         .filter((s) => s.condition && s.decision === undefined)
         .map((s) => s.condition);
@@ -497,6 +514,9 @@ export function convertControls(source) {
         reset: 'reset',
       };
       if (types[name]) text = add(text, { type: types[name] });
+      // The server may fill a bound field, so an empty one here does not mean it starts blank.
+      if (t.name.startsWith('form:') && ['input', 'textarea', 'select'].includes(tag))
+        text = add(text, { 'data-st-bound': '' });
       if (t.selfClosing && !['input', 'img'].includes(tag))
         text = text.replace(
           /\/\s*>$/,
