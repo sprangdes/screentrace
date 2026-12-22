@@ -1,0 +1,10 @@
+{
+  "name": "plist",
+  "version": "5.2.2",
+  "private": true,
+  "type": "module",
+  "exports": "./index.mjs",
+  "dependencies": {
+    "plist-upstream": "npm:plist@5.2.2"
+  }
+}

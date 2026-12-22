@@ -30,7 +30,13 @@ const [output] = await packager({
   asar: true,
   overwrite: true,
   prune: true,
-  ignore: [/^\/dist($|\/)/, /^\/build($|\/)/, /\.test\.mjs$/, /^\/package-app\.mjs$/],
+  ignore: [
+    /^\/dist($|\/)/,
+    /^\/build($|\/)/,
+    /^\/vendor($|\/)/,
+    /\.test\.mjs$/,
+    /^\/package-app\.mjs$/,
+  ],
 });
 // The launcher reads the last line.
 console.log(path.join(output, 'ScreenTrace.app'));
