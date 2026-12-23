@@ -11,7 +11,7 @@ import { Payload, ElementRecord } from './contracts';
 import { element } from './text';
 import { revealInPreview } from './reveal';
 import { applyJourney, rememberRequest, rememberSubmission } from './journey-data';
-import { planRunner } from './plan-host';
+import { planRunner, Revival } from './plan-host';
 import { plansFor } from './page-plan';
 
 const operable = 'a,button,form,select,input,textarea';
@@ -255,7 +255,14 @@ function requestHolds(when: string | undefined, form: HTMLFormElement | null, no
 
 export interface SimulationOptions {
   /** Opens a screen; `outcomes` are the request's other results, offered in the status bar. */
-  focus: (id: string, notice?: string, outcomes?: OutcomeChoice[], searched?: boolean) => void;
+  focus: (
+    id: string,
+    notice?: string,
+    outcomes?: OutcomeChoice[],
+    searched?: boolean,
+    /** Shows the page as it was when it sent a request, to go on with another answer. */
+    revival?: Revival,
+  ) => void;
   api: (id: string) => void;
   thumbnail: (id: string) => string | undefined;
   /** Preview markup of a screen, for the windows and fragments a page opens. */
@@ -800,7 +807,7 @@ export function attachSimulation(
         }
         const next = rest.length === 1 ? outcomeOf(rest[0]) : undefined;
         if (next?.kind === 'navigate' && next.targetId && next.resolution !== 'AMBIGUOUS') {
-          options.focus(next.targetId, `上一個畫面的操作${requested}`);
+          focus(next.targetId, `上一個畫面的操作${requested}`);
           return;
         }
         if (next?.kind === 'dialog' && next.targetId) {
@@ -867,7 +874,7 @@ export function attachSimulation(
       else if (node.localName === 'a') rememberRequest(payload, record?.graphComponentId, node);
       setModelFeedback(payload, destination, effect.feedback ?? {});
       setSubmittedValues(payload, destination, effect.inputProjection ?? {}, node);
-      options.focus(
+      focus(
         destination,
         dataNotice ||
           (effect.message
@@ -939,7 +946,8 @@ export function attachSimulation(
     };
     popupClose = dismiss;
     shut.onclick = dismiss;
-    let answers: OutcomeChoice[] = [];
+    let answers: OutcomeChoice[] = [],
+      again: Revival | undefined;
     inner.onload = () => {
       const page = inner.contentDocument;
       if (!page?.body || !inner.getAttribute('srcdoc')) return;
@@ -948,6 +956,9 @@ export function attachSimulation(
         bar = panel.querySelector('.prototype-status')!;
       projectSimulationData(payload, shown, page);
       applyJourney(payload, shown, page, '');
+      const revival = again;
+      again = undefined;
+      revival?.moment.place(page);
       bar.replaceChildren(...outcomeButtons(answers));
       answers = [];
       const nothing = page.querySelector('[data-st-state="empty"]');
@@ -964,10 +975,11 @@ export function attachSimulation(
       }
       offerAlternatives(page, bar);
       inner.style.height = `${Math.max(200, page.documentElement.scrollHeight)}px`;
-      attachSimulation(payload, inner.dataset.popup!, inner, panel, {
+      const inside = attachSimulation(payload, inner.dataset.popup!, inner, panel, {
         ...options,
-        focus: (next, _notice, outcomes) => {
+        focus: (next, _notice, outcomes, _searched, chosen) => {
           answers = outcomes || [];
+          again = chosen;
           inner.dataset.popup = next;
           inner.srcdoc = options.html(next);
         },
@@ -978,6 +990,7 @@ export function attachSimulation(
           openerReload: () => options.focus(id, '已重新載入本頁'),
         },
       });
+      if (revival) void inside.revive(revival);
     };
     inner.srcdoc = options.html(target);
     viewer.append(panel);
@@ -1000,9 +1013,28 @@ export function attachSimulation(
     closeWindow: options.window?.close,
     opener: options.window?.opener,
     openerReload: options.window?.openerReload,
-    reload: () => options.focus(id, '已重新載入本頁'),
+    reload: () => focus(id, '已重新載入本頁'),
     back: options.back,
   });
+  /** Leaves the page; other answers to the call that led away stay offered there (ADR 0197). */
+  const focus = (
+    target: string,
+    notice?: string,
+    outcomes: OutcomeChoice[] = [],
+    searched?: boolean,
+  ) =>
+    options.focus(
+      target,
+      notice,
+      [
+        ...runner.leaving().map(({ label, revival }) => ({
+          label,
+          run: () => options.focus(id, undefined, undefined, false, revival),
+        })),
+        ...outcomes,
+      ],
+      searched,
+    );
   const submit = async (form: HTMLFormElement, submitter: Element | null = null) => {
     const { planned, cancelled } = await runner.handle(form, 'submit');
     if (cancelled) return;
@@ -1116,6 +1148,7 @@ export function attachSimulation(
       () => close?.(),
     );
   return {
+    revive: runner.revive,
     closeDialog: () => {
       if (picker) {
         closePicker();

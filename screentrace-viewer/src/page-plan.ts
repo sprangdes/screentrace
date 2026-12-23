@@ -1,5 +1,6 @@
 import { Payload } from './contracts';
 import { inertDocument } from './inert-document';
+import { PageMoment } from './page-moment';
 
 /**
  * Applies page plans (ADR 0192): inert data the analyzer wrote down for one event handler. Every
@@ -28,6 +29,8 @@ export interface ResponseOutcome {
   value: unknown;
   when?: string;
 }
+/** `host`: the page was left and is shown again there, already at the alternative's moment. */
+export type PlanAlternative = (host?: PlanHost) => Promise<void>;
 export interface PlanHost {
   doc: Document;
   alert(message: string): Promise<void>;
@@ -46,8 +49,10 @@ export interface PlanHost {
   fragment(url: string): string | undefined;
   /** A part the analysis could not determine, in the source's words. */
   undetermined(text: string): void;
-  /** Another result the source allows; `run` shows it from here. */
-  alternative(label: string, run: () => Promise<void>): void;
+  /** Another result the source allows, from the page as it was at `moment`. */
+  alternative(label: string, moment: PageMoment, run: PlanAlternative): void;
+  mark(): PageMoment;
+  restore(moment: PageMoment): void;
   fire(element: Element, event: string): Promise<void>;
 }
 
@@ -57,7 +62,10 @@ interface Frame {
   held: Map<string, Element[]>;
   self: Element;
   samples: Map<string, string>;
+  /** What the handler still does after the current step, outermost first. */
+  rest: ((result: Result) => Promise<Result>)[];
 }
+type Result = { value: unknown } | undefined;
 const globals = new WeakMap<Document, Map<string, unknown>>();
 const MAX_ITEMS = 100;
 
@@ -154,18 +162,21 @@ export class PlanRun {
 
   /** Runs one handler. `false` means the source cancels the element's own action. */
   async run(plan: PagePlan, self: Element, samples: Map<string, string>, args: unknown[] = []) {
-    const frame: Frame = { vars: new Map(), held: new Map(), self, samples };
+    const frame: Frame = { vars: new Map(), held: new Map(), self, samples, rest: [] };
     plan.params?.forEach((name, i) => frame.vars.set(name, args[i] ?? null));
     const result = await this.steps(plan.steps, frame);
     return result?.value !== false;
   }
 
-  private async steps(steps: PlanStep[], f: Frame): Promise<{ value: unknown } | undefined> {
+  private async steps(steps: PlanStep[], f: Frame): Promise<Result> {
     let prevented = false;
-    for (const step of steps) {
-      let result: { value: unknown } | undefined;
+    for (const [i, step] of steps.entries()) {
+      let result: Result;
       try {
-        result = await this.step(step, f);
+        result = await this.step(
+          step,
+          after(f, async (r) => r || this.steps(steps.slice(i + 1), f)),
+        );
       } catch (error) {
         if (!(error instanceof Undetermined)) throw error;
         this.host.undetermined(error.message);
@@ -179,7 +190,41 @@ export class PlanRun {
     return prevented ? { value: false } : undefined;
   }
 
-  private async step(step: PlanStep, f: Frame): Promise<{ value: unknown } | undefined> {
+  /**
+   * Offers another way the source can go from here (ADR 0197): the page returns to this moment,
+   * goes that way, and does what the handler does after it.
+   */
+  private offer(label: string, f: Frame, way: () => Promise<Result>) {
+    const moment = this.host.mark(),
+      vars = [...f.vars],
+      held = [...f.held],
+      known = [...(globals.get(this.host.doc) || [])];
+    this.host.alternative(label, moment, async (host) => {
+      if (host) this.host = host;
+      else this.host.restore(moment);
+      f.vars.clear();
+      vars.forEach(([name, value]) => f.vars.set(name, value));
+      f.held.clear();
+      held.forEach(([name, nodes]) => f.held.set(name, nodes));
+      globals.set(this.host.doc, new Map(known));
+      let result = await way();
+      for (const next of [...f.rest].reverse()) result = await next(result);
+    });
+  }
+
+  private async each(step: PlanStep, items: unknown[], from: number, f: Frame) {
+    for (let i = from; i < items.length; i++) {
+      f.vars.set(step.i, i);
+      if (step.s) f.held.set(step.n, [items[i] as Element]);
+      else f.vars.set(step.n, items[i]);
+      await this.steps(
+        step.b,
+        after(f, async () => void (await this.each(step, items, i + 1, f))),
+      );
+    }
+  }
+
+  private async step(step: PlanStep, f: Frame): Promise<Result> {
     const { host } = this;
     switch (step.do) {
       case 'note':
@@ -210,8 +255,15 @@ export class PlanRun {
       case 'return':
         return { value: await this.value(step.v, f) };
       case 'call': {
-        const result = await this.steps(step.b, f);
-        if (step.n) f.vars.set(step.n, result?.value ?? null);
+        const answer = (result: Result) => {
+          if (step.n) f.vars.set(step.n, result?.value ?? null);
+        };
+        answer(
+          await this.steps(
+            step.b,
+            after(f, async (r) => void answer(r)),
+          ),
+        );
         return;
       }
       case 'if': {
@@ -223,12 +275,12 @@ export class PlanRun {
           // Which way the page goes is not known: a check that only stops is passed, and the other
           // result can be chosen.
           const label = (branch: PlanStep[]) => messageOf(branch) || `當 ${error.message}`;
-          host.alternative(label(step.a), async () => void (await this.steps(step.a, f)));
+          this.offer(label(step.a), f, () => this.steps(step.a, f));
           if (step.guard) return;
           if (step.b.length)
-            host.alternative(messageOf(step.b) || `當不符合 ${error.message}`, async () => {
-              await this.steps(step.b, f);
-            });
+            this.offer(messageOf(step.b) || `當不符合 ${error.message}`, f, () =>
+              this.steps(step.b, f),
+            );
           host.undetermined(error.message);
           return;
         }
@@ -236,13 +288,7 @@ export class PlanRun {
       }
       case 'each': {
         const list = step.s ? await this.select(step.s, f) : await this.value(step.l, f);
-        const items = Array.isArray(list) ? list.slice(0, MAX_ITEMS) : [];
-        for (const [i, item] of items.entries()) {
-          f.vars.set(step.i, i);
-          if (step.s) f.held.set(step.n, [item as Element]);
-          else f.vars.set(step.n, item);
-          await this.steps(step.b, f);
-        }
+        await this.each(step, Array.isArray(list) ? list.slice(0, MAX_ITEMS) : [], 0, f);
         return;
       }
       case 'alert':
@@ -278,25 +324,26 @@ export class PlanRun {
       case 'request': {
         const method = string(await this.value(step.m, f)).toUpperCase() || 'GET',
           url = string(await this.value(step.u, f));
-        const outcomes = host.request(method, url);
+        const outcomes = host.request(method, url),
+          reply = after(f, async () => undefined);
+        const receive = async (outcome: ResponseOutcome) => {
+          f.vars.set(step.n, outcome.value);
+          await this.steps(step.ok, reply);
+          return undefined;
+        };
+        const main = outcomes?.find((o) => o.main) || outcomes?.[0];
+        for (const other of outcomes || [])
+          if (other !== main) this.offer(outcomeLabel(other), f, () => receive(other));
         if (step.fail?.length)
-          host.alternative(
+          this.offer(
             `連線失敗${messageOf(step.fail) ? '：' + messageOf(step.fail) : ''}`,
-            async () => {
-              await this.steps(step.fail, f);
-            },
+            f,
+            async () => void (await this.steps(step.fail, reply)),
           );
-        if (!outcomes?.length) {
+        if (!main) {
           if (step.ok.length) throw new Undetermined(`${method} ${url} 的回應內容`);
           return;
         }
-        const main = outcomes.find((o) => o.main) || outcomes[0];
-        const receive = async (outcome: ResponseOutcome) => {
-          f.vars.set(step.n, outcome.value);
-          await this.steps(step.ok, f);
-        };
-        for (const other of outcomes)
-          if (other !== main) host.alternative(outcomeLabel(other), () => receive(other));
         await receive(main);
         return;
       }
@@ -307,7 +354,10 @@ export class PlanRun {
         if (html === undefined) throw new Undetermined(`GET ${url} 的回應內容`);
         for (const node of await this.select(step.s, f))
           node.replaceChildren(...planMarkup(host.doc, html));
-        await this.steps(step.ok, f);
+        await this.steps(
+          step.ok,
+          after(f, async () => undefined),
+        );
         return;
       }
     }
@@ -618,6 +668,10 @@ export class PlanRun {
   }
 }
 
+const after = (f: Frame, next: (result: Result) => Promise<Result>): Frame => ({
+  ...f,
+  rest: [...f.rest, next],
+});
 const sample = (f: Frame, el: string) => {
   const value = f.samples.get(el.trim());
   return value !== undefined ? value : /contextPath/.test(el) ? '' : '動態內容';

@@ -2,8 +2,35 @@ import { Payload } from './contracts';
 import { element } from './text';
 import { inertDocument } from './inert-document';
 import { Effect, screenOutcomes } from './simulation';
-import { PlanHost, PlanRun, ResponseOutcome, pagePlans, planQuery, plansFor } from './page-plan';
+import { PageMoment, pageMoment } from './page-moment';
+import {
+  PlanAlternative,
+  PlanHost,
+  PlanRun,
+  ResponseOutcome,
+  pagePlans,
+  planQuery,
+  plansFor,
+} from './page-plan';
 
+interface OpenDialog {
+  open: boolean;
+  close: () => void;
+  place: (top: number) => void;
+}
+/** The dialog open at a moment opens again with it, also in another frame. */
+const dialogs = new WeakMap<PageMoment, OpenDialog | undefined>();
+interface Alternative {
+  label: string;
+  moment: PageMoment;
+  run: PlanAlternative;
+}
+/** A result chosen after its page was left: the page is shown again as it was, then goes that way. */
+export interface Revival {
+  moment: PageMoment;
+  chosen: Alternative;
+  offered: Alternative[];
+}
 /** What a page plan needs from the report around the preview (ADR 0192). */
 export interface PlanSurroundings {
   payload: Payload;
@@ -95,9 +122,10 @@ export function planRunner(around: PlanSurroundings) {
     doc = frame.contentDocument!;
   let calls: string[] = [],
     unclear: string[] = [],
-    alternatives: { label: string; run: () => Promise<void> }[] = [],
+    alternatives: Alternative[] = [],
+    carried: Alternative[] = [],
     left = false,
-    dialogClose: (() => void) | undefined;
+    opened: OpenDialog | undefined;
 
   const visibleBox = () => {
     const scale = Number(viewer.dataset.scale || '1'),
@@ -157,7 +185,7 @@ export function planRunner(around: PlanSurroundings) {
     });
   /** A widget dialog: the page's own element, lifted over the page until it is closed. */
   const dialog = (node: HTMLElement, open: boolean, title?: string) => {
-    dialogClose?.();
+    if (opened?.open) opened.close();
     if (!open) return;
     const backdrop = layer(2147483000),
       box = doc.createElement('section'),
@@ -185,16 +213,21 @@ export function planRunner(around: PlanSurroundings) {
     box.append(bar, node);
     backdrop.append(box);
     doc.body.append(backdrop);
-    dialogClose = () => {
-      slot.replaceWith(node);
-      if (style === null) node.removeAttribute('style');
-      else node.setAttribute('style', style);
-      node.hidden = hidden;
-      if (!hidden && style === null) node.style.display = 'none';
-      backdrop.remove();
-      dialogClose = undefined;
+    const shown = {
+      open: true,
+      place: (top: number) => void (backdrop.style.top = `${top}px`),
+      close: () => {
+        shown.open = false;
+        slot.replaceWith(node);
+        if (style === null) node.removeAttribute('style');
+        else node.setAttribute('style', style);
+        node.hidden = hidden;
+        if (!hidden && style === null) node.style.display = 'none';
+        backdrop.remove();
+      },
     };
-    close.onclick = () => dialogClose?.();
+    opened = shown;
+    close.onclick = () => shown.close();
   };
   const go = (method: string, url: string, node: Element) => {
     if (/^(?:https?:)?\/\//i.test(url)) {
@@ -257,7 +290,16 @@ export function planRunner(around: PlanSurroundings) {
       return target ? inertDocument(around.html(target)).body.innerHTML : undefined;
     },
     undetermined: (text) => unclear.push(text),
-    alternative: (label, run) => alternatives.push({ label, run }),
+    alternative: (label, moment, run) => alternatives.push({ label, moment, run }),
+    mark: () => {
+      const moment = pageMoment(doc);
+      dialogs.set(moment, opened?.open ? opened : undefined);
+      return moment;
+    },
+    restore: (moment) => {
+      moment.restore();
+      reopen(moment);
+    },
     fire: async (node, event) => {
       if (event === 'click') (node as HTMLElement).click?.();
       else
@@ -265,27 +307,37 @@ export function planRunner(around: PlanSurroundings) {
           await run.run(plan, node, samples);
     },
   };
+  const reopen = (moment: PageMoment) => {
+    if (opened) opened.open = false;
+    opened = dialogs.get(moment);
+    if (opened) opened.open = true;
+  };
   const run = new PlanRun(host);
+  /** The results not taken stay available. */
+  const remaining = () => {
+    const labels = new Set<string>();
+    return [...alternatives, ...carried].filter(
+      (a) => !labels.has(a.label) && !!labels.add(a.label),
+    );
+  };
+  const take = (chosen: Alternative, offered: Alternative[], elsewhere?: PlanHost) =>
+    begin(async () => {
+      carried = offered.filter((o) => o !== chosen);
+      await chosen.run(elsewhere);
+      return true;
+    });
   const report = () => {
     if (left) return;
     const parts: (string | HTMLElement)[] = [];
     const list = (items: string[]) => [...new Set(items)].slice(0, 3).join('、');
     if (calls.length) parts.push(`${list(calls)}（不會真的送出）`);
     if (unclear.length) parts.push(`靜態分析無法確定：${list(unclear)}`);
-    const offered = alternatives;
+    const offered = remaining();
     for (const other of offered.slice(0, 6)) {
       const button = element('button', `改看：${other.label}`, 'link-row inline');
       button.type = 'button';
       button.dataset.outcome = 'plan';
-      button.onclick = () =>
-        void begin(async () => {
-          await other.run();
-          // The results not taken stay available.
-          alternatives.push(
-            ...offered.filter((o) => o !== other && !alternatives.some((a) => a.label === o.label)),
-          );
-          return true;
-        });
+      button.onclick = () => void take(other, offered);
       parts.push(button);
     }
     around.say(parts);
@@ -296,6 +348,7 @@ export function planRunner(around: PlanSurroundings) {
       calls = [];
       unclear = [];
       alternatives = [];
+      carried = [];
       left = false;
     }
     try {
@@ -323,9 +376,24 @@ export function planRunner(around: PlanSurroundings) {
       if (!plan) return around.say([`靜態分析無法確定：${name}`]);
       await begin(() => run.run(plan, doc.body, new Map(), args));
     },
+    /** The other results of the request this page is being left for (ADR 0197). */
+    leaving(): { label: string; revival: Revival }[] {
+      if (!depth || !left) return [];
+      const offered = remaining();
+      return offered.map((chosen) => ({
+        label: chosen.label,
+        revival: { moment: chosen.moment, chosen, offered },
+      }));
+    },
+    /** Goes the chosen way on this page, which already shows the moment it starts from. */
+    async revive({ moment, chosen, offered }: Revival) {
+      reopen(moment);
+      opened?.place(visibleBox().top);
+      await take(chosen, offered, host);
+    },
     closeDialog: () => {
-      if (!dialogClose) return false;
-      dialogClose();
+      if (!opened?.open) return false;
+      opened.close();
       return true;
     },
   };

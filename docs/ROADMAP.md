@@ -676,3 +676,7 @@
 ## R119 其餘頁面與真實系統逐頁比對
 
 - WP196：表單初始值、互斥內容、勾選結果、彈出視窗與連結外觀。見 [ADR 0196](adr/0196-page-content-follows-the-journey.md)。
+
+## R120 要求的其他回應
+
+- WP197：「改看」從送出要求的那一刻開始，離開頁面後仍可選擇。見 [ADR 0197](adr/0197-other-answers-start-from-the-request.md)。
