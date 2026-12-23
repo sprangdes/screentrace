@@ -672,3 +672,7 @@
 - WP194：頁面請求的其他結果、原位訊息、下載、共用錯誤頁、連結參數與流程狀態延續。見 [ADR 0194](adr/0194-page-outcomes.md)。
 - WP195：Spring Security 角色檢視。見 [ADR 0195](adr/0195-security-roles-view.md)。
 - 測試：`screentrace-cli/src/test/spring-interaction.test.mjs` 以另一個範例專案從分析到操作報表驗證，不使用 `insure` 的內容。
+
+## R119 其餘頁面與真實系統逐頁比對
+
+- WP196：表單初始值、互斥內容、勾選結果、彈出視窗與連結外觀。見 [ADR 0196](adr/0196-page-content-follows-the-journey.md)。

@@ -70,7 +70,11 @@ export function previewDocument(
   policy.httpEquiv = 'Content-Security-Policy';
   policy.content =
     "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
-  document.head.prepend(policy);
+  // Links lose their address in the report; the browser's own look for a link has no weight, so any
+  // rule of the page still wins.
+  const links = document.createElement('style');
+  links.textContent = ':where(a[data-st-link]){color:LinkText;text-decoration:underline}';
+  document.head.prepend(policy, links);
   const pattern = /\$\{[^{}]*\}|#\{[^{}]*\}|<%[\s\S]*?%>/g,
     walker = document.createTreeWalker(document, NodeFilter.SHOW_TEXT),
     textNodes: Text[] = [];

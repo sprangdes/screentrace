@@ -1,6 +1,11 @@
 import { projectSimulationData } from './simulation-data';
-import { applyRole, previewRoles, roleOpens } from './preview-roles';
-import { attachSimulation, outcomeButtons, OutcomeChoice } from './simulation-ui';
+import { applyRole, previewRoles, roleOpens, VISITOR } from './preview-roles';
+import {
+  attachSimulation,
+  offerAlternatives,
+  outcomeButtons,
+  OutcomeChoice,
+} from './simulation-ui';
 import { setJourney } from './simulation';
 import { applyJourney, resetJourney, restoreInputs, snapshotInputs } from './journey-data';
 import { inertDocument } from './inert-document';
@@ -1768,7 +1773,9 @@ try {
       }
       roleSwitch.value = previewRole;
       const showRole = (doc: Document) => {
-        applyRole(doc, previewRole || undefined);
+        // Whoever sees the sign-in page has not signed in, so it shows no menu of theirs (ADR 0196).
+        const signsIn = index.nodes.get(id)?.attributes.autoRedirect === 'LOGIN_PAGE';
+        applyRole(doc, signsIn ? VISITOR : previewRole || undefined);
         if (previewRole && !roleOpens(payload, id, previewRole))
           viewer
             ?.querySelector('.prototype-status')
@@ -1785,42 +1792,6 @@ try {
         syncTrust();
         const doc = frame?.contentDocument;
         if (doc && current) applyTrust(doc, current);
-      };
-      /** Content this place shows instead when the page has other data (ADR 0194). */
-      const offerAlternatives = (doc: Document) => {
-        const groups = new Map<string, HTMLElement[]>();
-        doc.querySelectorAll<HTMLElement>('[data-st-alternative]').forEach((n) => {
-          const key = n.dataset.stAlternative!;
-          groups.set(key, [...(groups.get(key) || []), n]);
-        });
-        for (const members of groups.values()) {
-          if (!members.some((n) => n.hasAttribute('data-st-alternative-off'))) continue;
-          const swap = () => {
-            members.forEach((n) => n.toggleAttribute('data-st-alternative-off'));
-            offer();
-          };
-          let button: HTMLElement | undefined;
-          const offer = () => {
-            const text = members
-              .filter(
-                (n) =>
-                  n.hasAttribute('data-st-alternative-off') &&
-                  !n.parentElement?.closest('[data-st-alternative-off]'),
-              )
-              .map((n) => n.textContent || '')
-              .join(' ')
-              .trim()
-              .replace(/\s+/g, ' ');
-            const [next] = outcomeButtons([
-              { label: text.slice(0, 48) || '另一種內容', run: swap },
-            ]);
-            next.dataset.outcome = 'content';
-            if (button) button.replaceWith(next);
-            else viewer?.querySelector('.prototype-status')?.append(next);
-            button = next;
-          };
-          offer();
-        }
       };
       frame = element('iframe');
       simulation = undefined;
@@ -1853,7 +1824,7 @@ try {
           button.dataset.outcome = 'empty';
           viewer?.querySelector('.prototype-status')?.append(button);
         }
-        offerAlternatives(doc);
+        offerAlternatives(doc, viewer?.querySelector('.prototype-status'));
         showRole(doc);
         decorate(doc, id);
         selectFromPreview(doc, id);

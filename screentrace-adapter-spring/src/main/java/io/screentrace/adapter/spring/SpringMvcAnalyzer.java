@@ -124,7 +124,7 @@ public final class SpringMvcAnalyzer {
     completed = SpringDataSimulation.enrich(completed, inventory, units);
     completed = SpringDtoSimulation.enrich(completed, inventory, units);
     completed = SpringDownloads.enrich(SpringResponses.enrich(completed, thrown), thrown);
-    completed = SpringRequestValues.enrich(completed, thrown);
+    completed = SpringFormDefaults.enrich(SpringRequestValues.enrich(completed, thrown), thrown);
     // The application's own access rule decides who sees which screen (ADR 0188).
     var roles = SpringSessionRoles.rule(inventory, units);
     return io.screentrace.core.GraphIntegrityValidator.requireAnalysis(

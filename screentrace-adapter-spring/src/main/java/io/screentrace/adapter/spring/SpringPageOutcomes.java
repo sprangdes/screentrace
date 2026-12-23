@@ -328,10 +328,20 @@ final class SpringPageOutcomes {
   private Map<String, String> fieldErrors(GraphNode handler, MethodDeclaration method) {
     Set<String> groups = new TreeSet<>();
     boolean checked = false;
+    // A field that starts with a value of its own is not blank on a form nobody filled in.
+    Set<String> filled = new TreeSet<>();
     for (var parameter : method.getParameters())
       for (var annotation : parameter.getAnnotations())
         if (Set.of("Valid", "Validated").contains(annotation.getName().getIdentifier())) {
           checked = true;
+          if (parameter.getType().isClassOrInterfaceType()) {
+            var types =
+                thrown
+                    .types()
+                    .getOrDefault(
+                        parameter.getType().asClassOrInterfaceType().getNameAsString(), List.of());
+            if (types.size() == 1) filled.addAll(SpringFormDefaults.initialized(types.get(0)));
+          }
           annotation
               .findAll(ClassExpr.class)
               .forEach(c -> groups.add(c.getTypeAsString().replaceFirst("^.*\\.", "")));
@@ -342,7 +352,9 @@ final class SpringPageOutcomes {
       for (var edge : edges)
         if (edge.type() == EdgeType.HANDLED_BY && edge.to().equals(handler.id()))
           endpoints.add(edge.from());
-    Map<String, String> required = new TreeMap<>(), other = new TreeMap<>();
+    Map<String, String> required = new TreeMap<>(),
+        shape = new TreeMap<>(),
+        other = new TreeMap<>();
     for (var rule : rules) {
       String ids = rule.parameters().getOrDefault("endpointIds", "");
       if (endpoints.stream().noneMatch(ids::contains)) continue;
@@ -359,9 +371,27 @@ final class SpringPageOutcomes {
               .contains(rule.parameters().getOrDefault("constraint", ""));
       for (String field : rule.fields())
         if (NAME.matcher(field.replace(".", "_")).matches())
-          (blank ? required : other).putIfAbsent(field, message);
+          (filled.contains(field) ? other : blank ? required : refusesBlank(rule) ? shape : other)
+              .putIfAbsent(field, message);
     }
+    shape.forEach(required::putIfAbsent);
     return required.isEmpty() ? other : required;
+  }
+
+  /**
+   * Whether a rule about the shape of a text also turns away the empty text a blank field sends.
+   */
+  private static boolean refusesBlank(ValidationRule rule) {
+    String constraint = rule.parameters().getOrDefault("constraint", "");
+    if (Set.of("Size", "Length").contains(constraint))
+      return rule.parameters().getOrDefault("min", "0").matches("[1-9][0-9]*");
+    String written = rule.parameters().get("regexp");
+    if (!constraint.equals("Pattern") || written == null || written.length() > 300) return false;
+    try {
+      return !Pattern.compile(written).matcher("").matches();
+    } catch (java.util.regex.PatternSyntaxException unusable) {
+      return false;
+    }
   }
 
   private String message(String written) {

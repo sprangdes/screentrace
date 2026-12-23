@@ -224,10 +224,35 @@ export function annotateSource(source, file, nodes = [], parentAnchor = '') {
     .join('');
 }
 
-export function annotateConditions(source, truth = () => undefined, unsure = () => false) {
-  const stack = [];
-  return markupTokens(source)
+/** Each `c:choose` with one `c:when` and a `c:otherwise`, by the position of its opening tag. */
+function pairedChoices(tokens) {
+  const open = [],
+    paired = new Set();
+  for (const token of tokens) {
+    if (token.name === 'c:choose' && !token.selfClosing) {
+      if (!token.closing) open.push({ token, when: 0, otherwise: 0 });
+      else {
+        const choose = open.pop();
+        if (choose?.when === 1 && choose.otherwise === 1) paired.add(choose.token);
+      }
+    } else if (open.length && !token.closing && ['c:when', 'c:otherwise'].includes(token.name))
+      open.at(-1)[token.name.slice(2)]++;
+  }
+  return paired;
+}
+export function annotateConditions(
+  source,
+  truth = () => undefined,
+  unsure = () => false,
+  exclusive = () => false,
+) {
+  const stack = [],
+    tokens = markupTokens(source),
+    paired = pairedChoices(tokens);
+  let rows = 0;
+  return tokens
     .map((token) => {
+      if (token.name === 'c:foreach' && !token.selfClosing) rows += token.closing ? -1 : 1;
       const kind = token.name?.replace(/^c:/, '');
       if (token.name?.startsWith('c:') && ['if', 'choose', 'when', 'otherwise'].includes(kind)) {
         if (token.closing) {
@@ -236,8 +261,14 @@ export function annotateConditions(source, truth = () => undefined, unsure = () 
           return '';
         }
         const test = attributes(token.text).test || '(未知條件)';
-        if (kind === 'choose') stack.push({ kind, seen: [], decisions: [] });
-        else if (kind === 'if') stack.push({ kind, condition: test, decision: truth(test) });
+        if (kind === 'choose')
+          stack.push({ kind, seen: [], decisions: [], paired: !rows && paired.has(token) });
+        else if (kind === 'if')
+          stack.push(
+            truth(test) === false && unsure(test)
+              ? { kind, other: test.replace(/^\$\{(.*)}$/, '$1').trim() }
+              : { kind, condition: test, decision: truth(test) },
+          );
         else {
           const choose = stack.findLast((s) => s.kind === 'choose');
           const condition =
@@ -259,6 +290,15 @@ export function annotateConditions(source, truth = () => undefined, unsure = () 
                 : current === true && previous.every((value) => value === false)
                   ? true
                   : undefined;
+          // One place that shows either of two things never shows both (ADR 0196).
+          if (
+            choose?.paired &&
+            kind === 'when' &&
+            current === undefined &&
+            exclusive(test) &&
+            !elPageState([test])
+          )
+            choose.either = test.replace(/^\$\{(.*)}$/, '$1').trim();
           if (kind === 'when') {
             choose?.seen.push(test);
             choose?.decisions.push(current);
@@ -266,7 +306,14 @@ export function annotateConditions(source, truth = () => undefined, unsure = () 
           stack.push(
             other && choose?.pending === other && !previous.includes(true)
               ? { kind, other }
-              : { kind, condition, decision, instead: decision === true && choose?.pending },
+              : {
+                  kind,
+                  condition,
+                  decision,
+                  instead:
+                    (decision === true && choose?.pending) || (kind === 'when' && choose?.either),
+                  other: kind === 'otherwise' ? choose?.either : undefined,
+                },
           );
         }
         if (token.selfClosing) stack.pop();
@@ -310,6 +357,7 @@ export function annotateConditions(source, truth = () => undefined, unsure = () 
       const plain = removeReserved(token.text, [
         'data-st-conditional',
         'data-st-condition',
+        'data-st-follows',
         'data-st-state',
         'data-st-role-access',
         'data-st-alternative',
@@ -338,7 +386,13 @@ export function annotateConditions(source, truth = () => undefined, unsure = () 
             : null,
         state = elPageState(conditions) ?? thymeleaf ?? logic ?? null;
       if (!conditions.length) return state ? add(text, { 'data-st-state': state }) : text;
+      // Yes/no fields these conditions read, so the content can follow the box ticked for them (ADR 0196).
+      const follows = conditions
+        .map((c) => /^\$\{\s*(not\s+|!\s*)?[A-Za-z_]\w*\.([A-Za-z_]\w*)\s*}$/.exec(c))
+        .filter(Boolean)
+        .map(([, not, field]) => [field, !not]);
       return add(text, {
+        ...(follows.length ? { 'data-st-follows': JSON.stringify(follows) } : {}),
         'data-st-conditional': 'true',
         'data-st-condition': JSON.stringify(conditions),
         ...(state ? { 'data-st-state': state } : {}),

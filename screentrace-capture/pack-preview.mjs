@@ -254,6 +254,9 @@ export async function packStandaloneDocuments(root, manifest) {
       }
       // A link inside the page keeps its fragment as data: page plans read it (ADR 0192).
       if (name === 'a' && /^#[\w-]+$/.test(attrs.href || '')) attrs['data-st-anchor'] = attrs.href;
+      // The address goes, but the link still looks like one (ADR 0196).
+      if (name === 'a' && ('href' in attrs || 'data-st-on-href' in attrs))
+        attrs['data-st-link'] = '';
       for (const key of Object.keys(attrs)) {
         if (
           key.startsWith('on') ||

@@ -230,6 +230,92 @@ before(async () => {
       }
     }`,
   );
+  java(
+    'MemberForm',
+    `import javax.validation.constraints.Pattern;
+    import org.hibernate.validator.constraints.NotBlank;
+    public class MemberForm {
+      private String formerId = "";
+      private String card = "";
+      @NotBlank(message = "Enter the town.") private String town = "";
+      @Pattern(regexp = "09[0-9]{8}", message = "The phone has ten digits.") private String phone = "";
+      @Pattern(regexp = "PAPER|PLASTIC", message = "Choose a card kind.") private String kind = "PLASTIC";
+      private int books = 3;
+      private boolean letters = true;
+      private boolean guardian;
+      private String guardianName = "";
+      @NotBlank(message = "Choose a date.") private String since = java.time.LocalDate.now().toString();
+      public String getFormerId() { return formerId; }
+      public void setFormerId(String v) { formerId = v; }
+    }`,
+  );
+  java(
+    'MemberService',
+    `import org.springframework.stereotype.Service;
+    @Service public class MemberService {
+      public void check(MemberForm form) {
+        if (form == null) throw new RuleException("This card is blocked.");
+      }
+    }`,
+  );
+  java(
+    'MemberController',
+    `import java.util.*;
+    import javax.validation.Valid;
+    import org.springframework.beans.factory.annotation.Autowired;
+    import org.springframework.stereotype.Controller;
+    import org.springframework.ui.Model;
+    import org.springframework.validation.BindingResult;
+    import org.springframework.web.bind.annotation.*;
+    import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+    @Controller public class MemberController {
+      @Autowired private MemberService memberService;
+      @RequestMapping(value = "/join", method = RequestMethod.GET)
+      public String join(Model m) {
+        MemberForm form = new MemberForm();
+        m.addAttribute("form", form);
+        return "member";
+      }
+      @RequestMapping(value = "/members/{id}/renew", method = RequestMethod.GET)
+      public String renew(@PathVariable("id") String id, Model m) {
+        MemberForm form = new MemberForm();
+        form.setFormerId(id);
+        m.addAttribute("form", form);
+        return "member";
+      }
+      @RequestMapping(value = "/join", method = RequestMethod.POST)
+      public String joined(@ModelAttribute("form") MemberForm form, Model m, RedirectAttributes flash) {
+        try { memberService.check(form); }
+        catch (RuleException e) { m.addAttribute("error", e.getMessage()); return "member"; }
+        flash.addFlashAttribute("notice", "Membership saved.");
+        return "redirect:/";
+      }
+      @RequestMapping(value = "/address", method = RequestMethod.GET)
+      public String address(Model m) { m.addAttribute("form", new MemberForm()); return "address"; }
+      @RequestMapping(value = "/address", method = RequestMethod.POST)
+      public String moved(@Valid @ModelAttribute("form") MemberForm form, BindingResult errors, RedirectAttributes flash) {
+        if (errors.hasErrors()) return "address";
+        flash.addFlashAttribute("notice", "Address saved.");
+        return "redirect:/";
+      }
+      @RequestMapping(value = "/guard", method = RequestMethod.GET)
+      public String guard(Model m) { m.addAttribute("form", new MemberForm()); return "guard"; }
+      @RequestMapping(value = "/summary", method = RequestMethod.POST)
+      public String summary(@ModelAttribute("form") MemberForm form) { return "summary"; }
+      @RequestMapping(value = "/fine", method = RequestMethod.GET)
+      public String fine(Model m) { m.addAttribute("fine", new HashMap<String,Object>()); return "fine"; }
+      @RequestMapping(value = "/fine", method = RequestMethod.POST)
+      public String paid(@RequestParam(value = "agree", required = false) String agree, RedirectAttributes flash) {
+        if (!"yes".equals(agree)) { flash.addFlashAttribute("error", "Agree to the amount first."); return "redirect:/fine"; }
+        flash.addFlashAttribute("notice", "Fine paid.");
+        return "redirect:/";
+      }
+      @RequestMapping(value = "/towns", method = RequestMethod.GET)
+      public String towns(@RequestParam(value = "word", defaultValue = "") String word, Model m) {
+        m.addAttribute("word", word); m.addAttribute("towns", new ArrayList<Object>()); return "towns";
+      }
+    }`,
+  );
   file('src/main/webapp/js/jquery.min.js', '/* jQuery v1.12.4 */');
   file(
     'src/main/webapp/js/home.js',
@@ -261,12 +347,67 @@ before(async () => {
     'home',
     `<c:if test="@{not empty notice}"><p class="notice"><c:out value="@{notice}"/></p></c:if>
     <a href="<c:url value='/reader'/>">new reader</a> <a href="<c:url value='/return'/>">return book</a>
-    <a href="<c:url value='/loan?kind=DISC'/>">borrow a disc</a> <a href="<c:url value='/export'/>">export readers</a>
+    <a href="<c:url value='/loan?kind=DISC'/>">borrow a disc</a> <a href="<c:url value='/export'/>">export readers</a> <a id="styled" class="tab" href="<c:url value='/return'/>">returns</a><style>.tab{color:rgb(1,2,3);text-decoration:none}</style>
     <button type="button" id="more">more</button><p id="details" style="display:none">Opening hours</p>
     <button type="button" id="pick">pick code</button><input id="code">
     <button type="button" onclick="addRow()">add row</button><div id="rows"></div>
     <script type="text/template" id="rowTemplate"><div class="row"><input name="title"><button type="button" onclick="removeRow(this)">drop</button></div></script>`,
     'home',
+  );
+  file(
+    'src/main/webapp/js/member.js',
+    `function checkMember() {
+      if (!cardOk($('#card').val())) { alert('This card number is wrong.'); return false; }
+      return true;
+    }
+    function cardOk(text) { return /^[A-Z]{2}[0-9]{3}$/.test(text); }`,
+  );
+  file(
+    'src/main/webapp/js/address.js',
+    `$(function () {
+      $('#guardian').click(function () { if (this.checked) { $('#guardianRow').show(); } else { $('#guardianRow').hide(); } });
+      $('#findTown').click(function () { window.open(contextPath + '/towns', 'towns', 'width=400'); });
+    });`,
+  );
+  page(
+    'member',
+    `<p id="mode">@{empty form.formerId ? 'New member' : 'Renewal'}</p>
+    <c:if test="@{not empty error}"><p class="wrong"><c:out value="@{error}"/></p></c:if>
+    <form:form modelAttribute="form" method="post" action="@{pageContext.request.contextPath}/join" onsubmit="return checkMember()">
+      <form:hidden path="formerId"/><form:input path="card" id="card" required="required" readonly="@{not empty form.formerId}"/>
+      <button>save member</button></form:form>`,
+    'member',
+  );
+  page(
+    'address',
+    `<form:form modelAttribute="form" method="post" action="@{pageContext.request.contextPath}/address">
+      <form:input path="town" id="town"/><form:errors path="town" cssClass="wrong town"/>
+      <form:input path="phone" id="phone"/><form:errors path="phone" cssClass="wrong phone"/>
+      <form:select path="kind" id="kind"><form:option value="PAPER" label="paper"/><form:option value="PLASTIC" label="plastic"/></form:select><form:errors path="kind" cssClass="wrong kind"/>
+      <form:input path="books" id="books"/><form:input path="since" id="since"/><form:errors path="since" cssClass="wrong since"/><form:checkbox path="letters" id="letters"/>
+      <form:checkbox path="guardian" id="guardian"/><div id="guardianRow" style="@{form.guardian ? '' : 'display:none'}"><form:input path="guardianName" id="guardianName"/></div>
+      <button type="button" id="findTown">find town</button><button>save address</button></form:form>`,
+    'address',
+  );
+  page(
+    'guard',
+    `<form:form modelAttribute="form" method="post" action="@{pageContext.request.contextPath}/summary">
+      <form:checkbox path="guardian" id="guardian"/><button>next</button></form:form>`,
+  );
+  page('summary', `<c:if test="@{form.guardian}"><p id="signer">Guardian signs</p></c:if><p id="said">@{form.guardian ? 'With guardian' : 'No guardian'}</p><p>Check your answers</p>`);
+  page(
+    'fine',
+    `<c:if test="@{not empty error}"><p class="wrong"><c:out value="@{error}"/></p></c:if>
+    <button type="button" onclick="$('#terms').toggle()">terms</button><p id="terms" style="display:none">Pay at the desk</p>
+    <c:choose><c:when test="@{fine.state eq 'DUE'}"><form method="post" action="<c:url value='/fine'/>">
+      <input type="checkbox" name="agree" id="agree" value="yes" required><button>pay fine</button></form></c:when>
+    <c:otherwise><p id="settled">Already settled</p></c:otherwise></c:choose>`,
+  );
+  page(
+    'towns',
+    `<form method="get" action="<c:url value='/towns'/>"><input id="word" name="word" value="<c:out value='@{word}'/>"><button>look up</button></form>
+    <table><tbody><c:forEach items="@{towns}" var="t"><tr class="town"><td><c:out value="@{t.zip}"/></td></tr></c:forEach>
+    <c:if test="@{empty towns}"><tr id="none"><td>@{empty word ? 'Type a word first.' : 'No such town.'}</td></tr></c:if></tbody></table>`,
   );
   page('picker', `<button type="button" onclick="window.opener.picked('QX7'); window.close();">choose QX7</button>`);
   page(
@@ -290,12 +431,13 @@ before(async () => {
     'login',
     `<c:if test="@{not empty error}"><p class="wrong"><c:out value="@{error}"/></p></c:if>
     <c:if test="@{not empty notice}"><p class="notice"><c:out value="@{notice}"/></p></c:if>
+    <sec:authorize access="isAuthenticated()"><p>my account</p></sec:authorize>
     <form method="post" action="<c:url value='/check'/>"><input name="j_username"><input type="password" name="j_password"><button>sign in</button></form>`,
   );
   page(
     'staff',
     `<sec:authorize access="hasRole('ROLE_CHIEF')"><a href="<c:url value='/staff/shelves'/>">shelves</a></sec:authorize>
-    <p>All staff</p><a href="<c:url value='/staff/logout'/>">sign out</a>`,
+    <sec:authorize access="isAuthenticated()"><p>my account</p></sec:authorize><p>All staff</p><a href="<c:url value='/staff/logout'/>">sign out</a>`,
   );
   page(
     'shelves',
@@ -499,6 +641,123 @@ test('a rule broken deep in a service reaches the shared error page', async () =
   await status.locator('[data-outcome]', { hasText: 'Fragile books stay.' }).click();
   await at('problem');
   assert.equal(await app.locator('#reason').innerText(), 'Fragile books stay.');
+});
+
+test('a failed check returns to the page mode it came from', async () => {
+  const { app, at, status, tab } = await open('member');
+  const mode = (text) => app.locator('#mode', { hasText: text }).waitFor();
+  const states = tab.locator('[data-screen-state-switch] button');
+  assert.equal(await states.count(), 2);
+  for (const [i, text, other] of [
+    [0, 'New member', 'Renewal'],
+    [1, 'Renewal', 'New member'],
+  ]) {
+    await states.nth(i).click();
+    if (!(await app.locator('#mode').innerText()).includes(text)) await mode(text);
+    // A renewal's card is filled by the server and locked: its unknown value does not stop the form.
+    if (text === 'New member') await app.locator('#card').fill('AB123');
+    else assert.equal(await app.locator('#card').getAttribute('readonly'), 'readonly');
+    await press(app, 'save member');
+    await at('home');
+    await status.locator('[data-outcome]', { hasText: 'This card is blocked.' }).click();
+    await at('member');
+    await mode(text);
+    assert.notEqual(await app.locator('#mode').innerText(), other);
+  }
+});
+
+test('a form opens with the initial values its class writes', async () => {
+  const { app } = await open('address');
+  assert.equal(await app.locator('#books').inputValue(), '3');
+  assert.equal(await app.locator('#kind').inputValue(), 'PLASTIC');
+  assert.equal(await app.locator('#letters').isChecked(), true);
+  assert.equal(await app.locator('#guardian').isChecked(), false);
+  // A computed value is not made up.
+  assert.equal(await app.locator('#since').inputValue(), '');
+});
+
+test('a rejected form shows every message a blank one gets and keeps its ticked boxes', async () => {
+  const { app, at, status } = await open('address');
+  await app.locator('#guardianRow').waitFor({ state: 'hidden' });
+  await app.locator('#guardian').check();
+  await app.locator('#guardianRow').waitFor({ state: 'visible' });
+  await app.locator('#letters').uncheck();
+  await press(app, 'save address');
+  await at('home');
+  await status.locator('[data-outcome]', { hasText: 'Enter the town.' }).click();
+  await at('address');
+  assert.equal(await app.locator('.wrong.town').innerText(), 'Enter the town.');
+  assert.equal(await app.locator('.wrong.phone').innerText(), 'The phone has ten digits.');
+  // The kind and the date start filled, so a form nobody touched is not refused for them.
+  await app.locator('.wrong.kind').waitFor({ state: 'hidden' });
+  await app.locator('.wrong.since').waitFor({ state: 'hidden' });
+  assert.equal(await app.locator('#guardian').isChecked(), true);
+  assert.equal(await app.locator('#letters').isChecked(), false);
+  await app.locator('#guardianRow').waitFor({ state: 'visible' });
+});
+
+test('a part that depends on a box follows whether it was ticked', async () => {
+  for (const ticked of [false, true]) {
+    const { app, at, tab } = await open('guard');
+    if (ticked) await app.locator('#guardian').check();
+    await press(app, 'next');
+    await at('summary');
+    await app.locator('#signer').waitFor({ state: ticked ? 'visible' : 'hidden' });
+    assert.equal(await app.locator('#said').innerText(), ticked ? 'With guardian' : 'No guardian');
+    await tab.close();
+  }
+});
+
+test('a link looks like a link unless the page styles it', async () => {
+  const { app } = await open('home');
+  const look = (link) => link.evaluate((a) => [getComputedStyle(a).textDecorationLine, getComputedStyle(a).color]);
+  assert.deepEqual(await look(app.getByText('new reader')), ['underline', 'rgb(0, 0, 238)']);
+  assert.deepEqual(await look(app.locator('#styled')), ['none', 'rgb(1, 2, 3)']);
+});
+
+test('the sign-in page shows nothing that needs signing in', async () => {
+  const { app, tab } = await open('login');
+  await app.getByRole('button', { name: 'sign in' }).waitFor();
+  await app.getByText('my account').waitFor({ state: 'hidden' });
+  await tab.close();
+  const staff = await open('staff');
+  await staff.app.getByText('my account').waitFor({ state: 'visible' });
+});
+
+test('one place that shows either of two things never shows both', async () => {
+  const { app, status } = await open('fine');
+  await app.locator('#agree').waitFor({ state: 'visible' });
+  await app.locator('#settled').waitFor({ state: 'hidden' });
+  // The other content stays offered after something else on the page is used.
+  await press(app, 'terms');
+  await app.locator('#terms').waitFor({ state: 'visible' });
+  await status.locator('[data-outcome="content"]', { hasText: 'Already settled' }).click();
+  await app.locator('#settled').waitFor({ state: 'visible' });
+  await app.locator('#agree').waitFor({ state: 'hidden' });
+});
+
+test('a box left unticked stops the form, and the server answer can still be read', async () => {
+  const { app, at, status } = await open('fine');
+  await press(app, 'pay fine');
+  await status.getByText('請勾選必填的確認項目').waitFor();
+  await at('fine');
+  await status.locator('[data-outcome]', { hasText: 'Agree to the amount first.' }).click();
+  await app.locator('.wrong', { hasText: 'Agree to the amount first.' }).waitFor();
+  await at('fine');
+});
+
+test('a search in a popup window repeats its word and can find nothing', async () => {
+  const { app, tab } = await open('address');
+  await press(app, 'find town');
+  const popup = tab.frameLocator('iframe[data-popup]'),
+    bar = tab.locator('.simulation-window .prototype-status');
+  await bar.locator('[data-outcome="empty"]', { hasText: 'Type a word first.' }).waitFor();
+  await popup.locator('#word').fill('zz');
+  await popup.getByRole('button', { name: 'look up' }).click();
+  await bar.locator('[data-outcome="empty"]', { hasText: 'No such town.' }).click();
+  await popup.locator('#none', { hasText: 'No such town.' }).waitFor({ state: 'visible' });
+  await popup.locator('.town').first().waitFor({ state: 'hidden' });
+  assert.equal(await popup.locator('#word').inputValue(), 'zz');
 });
 
 test('the report never runs target scripts', async () => {

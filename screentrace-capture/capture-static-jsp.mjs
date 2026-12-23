@@ -827,8 +827,9 @@ function annotateLinkQueries(source) {
 /** A search form opens empty: its fields repeat the last search, which has not happened yet. */
 function blankSearchFields(source) {
   let search = false;
-  return markupTokens(source)
-    .map((token) => {
+  const tokens = markupTokens(source);
+  return tokens
+    .map((token, at) => {
       if (token.name === 'form')
         search =
           !token.closing && (markupAttributes(token.text).method || 'get').toLowerCase() === 'get';
@@ -837,12 +838,182 @@ function blankSearchFields(source) {
           /\$\{[^}]*\?\s*(['"])\s*selected[^'"]*\1\s*:\s*(['"])\s*\2\s*\}/g,
           '',
         );
+      // Marked, so a simulated search shows its own terms again (ADR 0196).
+      if (search && token.name === 'select' && !token.closing) {
+        const end = tokens.findIndex((t, i) => i > at && t.name === 'select' && t.closing);
+        return tokens
+          .slice(at + 1, end < 0 ? at + 1 : end)
+          .some((t) => t.name === 'option' && /\$\{[^}]*\bselected\b/.test(t.text))
+          ? addMarkupAttributes(token.text, { 'data-st-search-field': '' })
+          : token.text;
+      }
       if (!search || token.name !== 'input' || token.closing) return token.text;
       const { type = 'text', value } = markupAttributes(token.text);
       return ['text', 'search', 'date', 'number', 'tel', 'email'].includes(type.toLowerCase()) &&
         value?.includes('${')
-        ? replaceMarkupAttribute(token.text, 'value', '')
+        ? addMarkupAttributes(replaceMarkupAttribute(token.text, 'value', ''), {
+            'data-st-search-field': '',
+          })
         : token.text;
+    })
+    .join('');
+}
+
+/**
+ * The form object's own initial values (`formDefaults`) in the fields bound to it (ADR 0196). A page
+ * that shows an existing record holds that record's values instead.
+ */
+function fillFormDefaults(source, screen) {
+  let forms, facts;
+  try {
+    forms = JSON.parse(screen.attributes?.formDefaults || '{}');
+    facts = JSON.parse(screen.attributes?.requestFacts || '{}');
+  } catch {
+    return source;
+  }
+  let values, choice;
+  return markupTokens(source)
+    .map((token) => {
+      if (token.name === 'form:form') {
+        const a = token.closing ? {} : markupAttributes(token.text),
+          model = a.modelattribute || a.commandname || 'command';
+        const existing = Object.entries(facts).some(
+          ([key, fact]) => key.startsWith(model + '.') && fact?.empty === false,
+        );
+        values = !token.closing && !existing && Object.hasOwn(forms, model) ? forms[model] : null;
+        return token.text;
+      }
+      if (token.name === 'form:select')
+        choice = token.closing || token.selfClosing ? null : markupAttributes(token.text).path;
+      if (!values || token.closing || !token.name?.startsWith('form:')) return token.text;
+      const a = markupAttributes(token.text),
+        path = token.name === 'form:option' ? choice : a.path;
+      const value = path && Object.hasOwn(values, path) ? values[path] : undefined;
+      if (typeof value !== 'string') return token.text;
+      if (token.name === 'form:input') return addMarkupAttributes(token.text, { value });
+      if (token.name === 'form:checkbox')
+        return value === (a.value ?? 'true')
+          ? addMarkupAttributes(token.text, { checked: 'checked' })
+          : token.text;
+      if (token.name === 'form:radiobutton')
+        return a.value === value
+          ? addMarkupAttributes(token.text, { checked: 'checked' })
+          : token.text;
+      return token.name === 'form:option' && a.value === value
+        ? addMarkupAttributes(token.text, { selected: 'selected' })
+        : token.text;
+    })
+    .join('');
+}
+
+/** Rows of a list whose page also says what an empty one shows: never both at once (ADR 0196). */
+function annotateListRows(source) {
+  const tokens = markupTokens(source),
+    known = new Set();
+  for (const token of tokens)
+    if (['c:if', 'c:when'].includes(token.name) && !token.closing) {
+      const list = /^\$\{\s*empty\s+([\w.]+)\s*}$/.exec(markupAttributes(token.text).test || '');
+      if (list) known.add(list[1]);
+    }
+  if (!known.size) return source;
+  const loops = [];
+  let row;
+  return tokens
+    .map((token) => {
+      if (token.name === 'c:foreach') {
+        if (token.closing) loops.pop();
+        else if (!token.selfClosing) {
+          const items = /^\$\{\s*([\w.]+)\s*}$/.exec(markupAttributes(token.text).items || '');
+          loops.push(!!items && known.has(items[1]));
+        }
+        return token.text;
+      }
+      if (!loops.includes(true) || !token.name || token.name.includes(':')) return token.text;
+      if (row) {
+        if (token.name === row.name && !token.selfClosing) row.depth += token.closing ? -1 : 1;
+        if (!row.depth) row = undefined;
+        return token.text;
+      }
+      if (token.closing) return token.text;
+      if (!token.selfClosing && !/^(?:br|hr|img|input|col|wbr)$/.test(token.name))
+        row = { name: token.name, depth: 1 };
+      return addMarkupAttributes(token.text, { 'data-st-list-row': '' });
+    })
+    .join('');
+}
+
+/** A part whose visibility one yes/no field decides, so it can follow that field (ADR 0196). */
+function annotateStyleChoices(source) {
+  const choice =
+    /^\s*\$\{\s*([A-Za-z_][\w.]*)\s*\?\s*'(display:\s*[a-z-]+;?|)'\s*:\s*'(display:\s*[a-z-]+;?|)'\s*}\s*$/;
+  return markupTokens(source)
+    .map((token) => {
+      if (!token.name || token.closing || token.name.includes(':')) return token.text;
+      const parts = choice.exec(markupAttributes(token.text).style || '');
+      return parts
+        ? addMarkupAttributes(token.text, {
+            'data-st-style-choice': JSON.stringify(parts.slice(1, 4)),
+          })
+        : token.text;
+    })
+    .join('');
+}
+
+/** A word that says whether a yes/no field was chosen, so it can follow the box ticked for it. */
+function annotateTextChoices(source) {
+  let rows = 0,
+    raw = false;
+  return markupTokens(source)
+    .map((token) => {
+      if (token.name === 'c:foreach' && !token.selfClosing) rows += token.closing ? -1 : 1;
+      if (['title', 'option', 'textarea', 'script', 'style'].includes(token.name))
+        raw = !token.closing && !token.selfClosing;
+      if (token.name || rows || raw) return token.text;
+      return token.text.replace(
+        /\$\{\s*([A-Za-z_][\w.]*)\s*\?\s*'([^'\\{}<]*)'\s*:\s*'([^'\\{}<]*)'\s*}/g,
+        (written, ...parts) =>
+          addMarkupAttributes('<span>', {
+            'data-st-text-choice': JSON.stringify(parts.slice(0, 3)),
+          }) +
+          written +
+          '</span>',
+      );
+    })
+    .join('');
+}
+
+/** A text that depends on whether the search it answers had a term, so it can follow the search. */
+function annotateSearchTexts(source) {
+  const terms = new Set();
+  let search = false,
+    rows = 0,
+    raw = false;
+  const tokens = markupTokens(source);
+  for (const token of tokens) {
+    if (token.name === 'form')
+      search =
+        !token.closing && (markupAttributes(token.text).method || 'get').toLowerCase() === 'get';
+    else if (search && token.name === 'input' && !token.closing)
+      terms.add(markupAttributes(token.text).name);
+  }
+  if (!terms.size) return source;
+  return tokens
+    .map((token) => {
+      if (token.name === 'c:foreach' && !token.selfClosing) rows += token.closing ? -1 : 1;
+      if (['title', 'option', 'textarea', 'script', 'style'].includes(token.name))
+        raw = !token.closing && !token.selfClosing;
+      if (token.name || rows || raw) return token.text;
+      return token.text.replace(
+        /\$\{\s*empty\s+(?:param\.)?([A-Za-z_]\w*)\s*\?\s*'([^'\\{}<]*)'\s*:\s*'([^'\\{}<]*)'\s*}/g,
+        (written, name, blank, filled) =>
+          terms.has(name)
+            ? addMarkupAttributes('<span>', {
+                'data-st-search-text': JSON.stringify([name, blank, filled]),
+              }) +
+              written +
+              '</span>'
+            : written,
+      );
     })
     .join('');
 }
@@ -1285,6 +1456,7 @@ const HEAD_TAG = /<head(\s[^>]*)?>/i;
 const pageStateCss = [
   '[data-st-role-hidden],[data-st-alternative-off]{display:none!important}',
   'html:not([data-st-show-state]) [data-st-state]{display:none!important}',
+  'html[data-st-show-state="empty"] [data-st-list-row]{display:none!important}',
   ...['loading', 'error', 'empty'].map(
     (state) =>
       `html[data-st-show-state="${state}"] [data-st-state]:not([data-st-state="${state}"]){display:none!important}`,
@@ -1399,6 +1571,8 @@ async function renderJsp(screen) {
     return '';
   });
   if (previewV2) {
+    source = annotateTextChoices(annotateSearchTexts(annotateListRows(source)));
+    source = fillFormDefaults(annotateStyleChoices(source), screen);
     source = stripJstlUrlDefinitions(annotateLinkQueries(blankSearchFields(source)));
     const sampleGuards = new Set();
     source = annotateChoices(contrastRows(sampleFilteredRows(source, screen, sampleGuards)));
@@ -1419,6 +1593,8 @@ async function renderJsp(screen) {
               jspBoolean(test, modelFacts, false) === undefined
             );
           },
+          (guard) =>
+            !messageKeys.has(/^\$\{\s*(?:not\s+|!\s*)?empty\s+(\w+)\s*}$/.exec(guard)?.[1]),
         ),
         messageKeys,
       ),

@@ -436,6 +436,7 @@ final class SpringRequestVariants {
         var value = call.getArgument(0);
         if (value.isStringLiteralExpr())
           result.put(property, value.asStringLiteralExpr().asString().isEmpty());
+        else if (pathVariable(method, value)) result.put(property, false);
         else result.remove(property);
       }
     return result;
