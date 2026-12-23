@@ -7,6 +7,7 @@ import {
   OutcomeChoice,
 } from './simulation-ui';
 import { setJourney } from './simulation';
+import type { Revival } from './plan-host';
 import { applyJourney, resetJourney, restoreInputs, snapshotInputs } from './journey-data';
 import { inertDocument } from './inert-document';
 import { iconSprite, icon, iconButton } from './shell-ui';
@@ -1795,7 +1796,9 @@ try {
       };
       frame = element('iframe');
       simulation = undefined;
-      const own = frame;
+      const own = frame,
+        revival = pendingRevival;
+      pendingRevival = undefined;
       preview.setAttribute('aria-busy', 'true');
       own.setAttribute('sandbox', 'allow-same-origin');
       own.title = index.nodes.get(id)!.name;
@@ -1809,6 +1812,7 @@ try {
           applyJourney(payload, id, doc, index.routes.get(id)?.[0] || '', arrival === 'history');
         const saved = arrival === 'history' ? history.current?.inputs : undefined;
         if (saved) restoreInputs(doc, saved);
+        revival?.moment.place(doc);
         fillPageStates(doc);
         const nothing = searched && doc.querySelector('[data-st-state="empty"]');
         searched = false;
@@ -1832,8 +1836,15 @@ try {
         shown();
         doc.addEventListener('keydown', onKey);
         simulation = attachSimulation(payload, id, own, viewer!, {
-          focus: (target, notice, outcomes, searched) =>
-            openScreen(target, { notice, outcomes, searched, refresh: true, simulated: true }),
+          focus: (target, notice, outcomes, searched, revival) =>
+            openScreen(target, {
+              notice,
+              outcomes,
+              searched,
+              revival,
+              refresh: true,
+              simulated: true,
+            }),
           api: (target) => showApi(target),
           thumbnail,
           html: previewHtml,
@@ -1843,6 +1854,7 @@ try {
             if (visit) openScreen(visit.screenId, { push: false });
           },
         });
+        if (revival) void simulation.revive(revival);
         setTimeout(() => {
           if (current === id) prepare(nextUndecidedId());
         }, 800);
@@ -2132,6 +2144,7 @@ try {
   let previewRole = '';
   let pendingNotice: string | undefined;
   let pendingOutcomes: OutcomeChoice[] = [],
+    pendingRevival: Revival | undefined,
     searched = false;
   // How the shown screen was reached: by a simulated action, by the history buttons, or directly.
   let arrival: 'simulated' | 'history' | 'direct' = 'direct';
@@ -2149,6 +2162,8 @@ try {
       outcomes?: OutcomeChoice[];
       /** Reached by a query form: the page's empty result can be chosen. */
       searched?: boolean;
+      /** Shown as it was when it sent a request, then goes on with another answer (ADR 0197). */
+      revival?: Revival;
       refresh?: boolean;
       simulated?: boolean;
     } = {},
@@ -2160,6 +2175,7 @@ try {
     pendingNotice = options.notice;
     pendingOutcomes = options.outcomes || [];
     searched = !!options.searched;
+    pendingRevival = options.revival;
     if (pendingNotice && current === id && viewer && !refreshing) {
       const status = viewer.querySelector('.prototype-status');
       if (status) status.textContent = pendingNotice;

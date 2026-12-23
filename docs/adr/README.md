@@ -62,6 +62,7 @@ Controller、回傳 view、表單綁定與伺服器端檢核以 JavaParser 靜�
 | [0194](0194-page-outcomes.md) | 頁面請求的其他結果、訊息、下載與資料狀態 | 有效 |
 | [0195](0195-security-roles-view.md) | 以某個角色檢視頁面（Spring Security） | 有效 |
 | [0196](0196-page-content-follows-the-journey.md) | 頁面內容跟著操作與表單初始值 | 有效 |
+| [0197](0197-other-answers-start-from-the-request.md) | 其他回應從送出要求的那一刻開始 | 有效 |
 | [0102](0102-r18-spring-api-paths-and-external-call-notes.md) | R18 WP82 的 Spring API 選路與外部呼叫附註 | 有效 |
 | [0159](0159-r81-background-jobs.md) | R81 排程、事件監聽與啟動時作業成為 HANDLER，API 頁「系統自動作業」與 md §12（OQ-056） | 有效 |
 | [0171](0171-r96-more-background-jobs.md) | R96 背景作業移到共用模組並套用 Struts 管線，新增 XML 排程、程式排程、Quartz 與 @Async | 有效 |

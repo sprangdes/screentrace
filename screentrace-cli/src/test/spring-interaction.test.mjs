@@ -316,6 +316,69 @@ before(async () => {
       }
     }`,
   );
+  java(
+    'HallService',
+    `import org.springframework.stereotype.Service;
+    @Service public class HallService {
+      public int price(String seats) {
+        if (seats.length() > 2) throw new RuleException("The hall is too small.");
+        return 40;
+      }
+      public void confirm(String code) {
+        if (code.startsWith("0")) throw new RuleException("The code does not match.");
+      }
+    }`,
+  );
+  java(
+    'HallController',
+    `import java.util.*;
+    import org.springframework.beans.factory.annotation.Autowired;
+    import org.springframework.stereotype.Controller;
+    import org.springframework.web.bind.annotation.*;
+    @Controller public class HallController extends BaseController {
+      @Autowired private HallService hallService;
+      @RequestMapping(value = "/hall", method = RequestMethod.GET) public String hall() { return "hall"; }
+      @RequestMapping(value = "/hall/price", method = RequestMethod.POST)
+      @ResponseBody public Map<String,Object> price(@RequestParam("seats") String seats) {
+        try { hallService.price(seats); return ok("Price ready."); }
+        catch (RuleException e) { return fail(e.getMessage()); }
+      }
+      @RequestMapping(value = "/hall/code", method = RequestMethod.POST)
+      @ResponseBody public Map<String,Object> code(@RequestParam("code") String code) {
+        try { hallService.confirm(code); return ok("Code accepted."); }
+        catch (RuleException e) { return fail(e.getMessage()); }
+      }
+      @RequestMapping(value = "/hall/book", method = RequestMethod.POST) public String booked() { return "booked"; }
+    }`,
+  );
+  file(
+    'src/main/webapp/js/hall.js',
+    `function priceHall() {
+      $.post(contextPath + '/hall/price', { seats: $('#seats').val() }, function (result) {
+        if (!result.success) { $('#problem').text(result.message); return; }
+        $('#price').show();
+        $('#book').prop('disabled', false);
+      });
+      $('#asked').text('Asked for a price');
+    }
+    function askCode() { $('#codeBox').dialog({ modal: true, title: 'Code' }); }
+    function checkCode() {
+      $.post(contextPath + '/hall/code', { code: $('#code').val() }, function (result) {
+        if (!result.success) { $('#codeProblem').text(result.message); return; }
+        $('#codeBox').dialog('close');
+        $('#hallForm').submit();
+      });
+    }`,
+  );
+  page(
+    'hall',
+    `<form id="hallForm" method="post" action="<c:url value='/hall/book'/>"><input id="seats" name="seats">
+      <button type="button" onclick="priceHall()">price it</button><button type="button" id="book" onclick="askCode()" disabled>book it</button></form>
+    <p id="price" style="display:none">Forty</p><p id="problem"></p><p id="asked"></p>
+    <div id="codeBox" style="display:none"><input id="code"><p id="codeProblem"></p><button type="button" onclick="checkCode()">check code</button></div>`,
+    'hall',
+  );
+  page('booked', `<p>See you there</p>`);
   file('src/main/webapp/js/jquery.min.js', '/* jQuery v1.12.4 */');
   file(
     'src/main/webapp/js/home.js',
@@ -350,7 +413,7 @@ before(async () => {
     <a href="<c:url value='/loan?kind=DISC'/>">borrow a disc</a> <a href="<c:url value='/export'/>">export readers</a> <a id="styled" class="tab" href="<c:url value='/return'/>">returns</a><style>.tab{color:rgb(1,2,3);text-decoration:none}</style>
     <button type="button" id="more">more</button><p id="details" style="display:none">Opening hours</p>
     <button type="button" id="pick">pick code</button><input id="code">
-    <button type="button" onclick="addRow()">add row</button><div id="rows"></div>
+    <button type="button" onclick="addRow()">add row</button><button type="button" onclick="window.open(contextPath + '/hall', 'hall', 'width=600')">hall desk</button><div id="rows"></div>
     <script type="text/template" id="rowTemplate"><div class="row"><input name="title"><button type="button" onclick="removeRow(this)">drop</button></div></script>`,
     'home',
   );
@@ -618,6 +681,66 @@ test('a call shows the message its response carries, and the one it fails with',
   // Rows whose action depends on their own data show both sides.
   await app.getByRole('button', { name: 'close', exact: true }).waitFor();
   await app.getByRole('button', { name: 'open', exact: true }).waitFor();
+});
+
+test('another answer to a call starts from the page that sent it', async () => {
+  const { app, status } = await open('hall');
+  await app.locator('#seats').fill('12');
+  await press(app, 'price it');
+  await app.locator('#price').waitFor({ state: 'visible' });
+  assert.equal(await app.locator('#book').isEnabled(), true);
+  await status.locator('[data-outcome]', { hasText: 'The hall is too small.' }).click();
+  await app.locator('#problem', { hasText: 'The hall is too small.' }).waitFor();
+  // Nothing the first answer did is left, and what follows the call still happened.
+  await app.locator('#price').waitFor({ state: 'hidden' });
+  assert.equal(await app.locator('#book').isDisabled(), true);
+  assert.equal(await app.locator('#asked').innerText(), 'Asked for a price');
+  assert.equal(await app.locator('#seats').inputValue(), '12');
+  await press(app, 'price it');
+  await app.locator('#price').waitFor({ state: 'visible' });
+  assert.equal(await app.locator('#book').isEnabled(), true);
+});
+
+test('a call that leads to the next page still offers its other answer there', async () => {
+  const { app, at, status } = await open('hall');
+  await app.locator('#seats').fill('12');
+  await press(app, 'price it');
+  await press(app, 'book it');
+  await app.locator('#code').fill('000000');
+  await press(app, 'check code');
+  await at('booked');
+  const refused = status.locator('[data-outcome]', { hasText: 'The code does not match.' });
+  await refused.click();
+  await at('hall');
+  await app.locator('#codeProblem', { hasText: 'The code does not match.' }).waitFor();
+  // The dialog is open with what was typed, and works as before.
+  await app.locator('#code').waitFor({ state: 'visible' });
+  assert.equal(await app.locator('#code').inputValue(), '000000');
+  assert.equal(await app.locator('#seats').inputValue(), '12');
+  assert.equal(await app.locator('#book').isEnabled(), true);
+  await app.locator('#code').fill('123456');
+  await press(app, 'check code');
+  await at('booked');
+  await refused.click();
+  await at('hall');
+  await app.locator('.st-plan-dialog header button').click();
+  await app.locator('#code').waitFor({ state: 'hidden' });
+  await press(app, 'book it');
+  await app.locator('#code').waitFor({ state: 'visible' });
+});
+
+test('a call in a popup window offers its other answer after the window moved on', async () => {
+  const { app, tab } = await open('home');
+  await press(app, 'hall desk');
+  const desk = tab.frameLocator('iframe[data-popup]');
+  await press(desk, 'price it');
+  await press(desk, 'book it');
+  await desk.locator('#code').fill('000000');
+  await press(desk, 'check code');
+  await desk.locator('h1', { hasText: 'booked' }).waitFor();
+  await tab.locator('.simulation-window [data-outcome]', { hasText: 'The code does not match.' }).click();
+  await desk.locator('#codeProblem', { hasText: 'The code does not match.' }).waitFor();
+  assert.equal(await desk.locator('#code').inputValue(), '000000');
 });
 
 test('a list opens unsearched and names its sample values by property', async () => {
