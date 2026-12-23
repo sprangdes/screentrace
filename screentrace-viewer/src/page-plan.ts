@@ -169,7 +169,8 @@ export class PlanRun {
       } catch (error) {
         if (!(error instanceof Undetermined)) throw error;
         this.host.undetermined(error.message);
-        if (step.do === 'return') return { value: null };
+        // The caller learns that the answer is not known, instead of reading it as "no".
+        if (step.do === 'return') return { value: error };
         continue;
       }
       if (step.do === 'prevent') prevented = true;
@@ -590,7 +591,12 @@ export class PlanRun {
     const colon = property.indexOf(':'),
       kind = colon < 0 ? property : property.slice(0, colon),
       name = property.slice(colon + 1);
-    if (kind === 'val') return node.value ?? node.getAttribute('value') ?? '';
+    if (kind === 'val') {
+      // A locked field only the server fills: blank here means its value is not known (ADR 0196).
+      if (!node.value && node.readOnly && node.hasAttribute('data-st-bound'))
+        throw new Undetermined(`欄位 ${node.name || node.id} 的內容`);
+      return node.value ?? node.getAttribute('value') ?? '';
+    }
     if (kind === 'html') return node.innerHTML;
     if (kind === 'index')
       return node.localName === 'select'

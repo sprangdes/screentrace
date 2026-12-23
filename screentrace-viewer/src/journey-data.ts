@@ -10,6 +10,8 @@ import { Payload, Node as GraphNode } from './contracts';
 export type Snapshot = { name: string; index: number; value: string; checked?: boolean }[];
 
 let record: Record<string, string> = Object.create(null);
+/** Whether each single box was ticked when its form was sent. */
+let ticked: Record<string, boolean> = Object.create(null);
 let submitted = false;
 /** Properties the followed link's parameters set on the next page (ADR 0194). */
 let requested: string[] = [];
@@ -19,18 +21,33 @@ const typed = (field: Element) =>
   field.matches('input,select,textarea') &&
   !field.matches('[type=hidden],[type=password],[type=submit],[type=button],[type=file]');
 
+/** A box that stands for one yes or no, not one of several sharing a name. */
+const alone = (field: Element) =>
+  Array.from((field as HTMLInputElement).form?.elements || []).filter(
+    (other) => other.getAttribute('name') === field.getAttribute('name') && typed(other),
+  ).length === 1;
+
 /** A form was submitted: its named values travel with the request, as in the real system. */
 export function rememberSubmission(form: HTMLFormElement) {
   for (const field of Array.from(form.elements)) {
     const name = field.getAttribute('name');
     if (!name || name.startsWith('_') || field.matches('[type=password],[disabled]')) continue;
     if (field.matches('[type=checkbox],[type=radio]')) {
+      if (field.matches('[type=checkbox]') && alone(field))
+        ticked[norm(name)] = (field as HTMLInputElement).checked;
       if ((field as HTMLInputElement).checked)
         record[norm(name)] = (field as HTMLInputElement).value;
       continue;
     }
     if (!typed(field) && !field.matches('[type=hidden]')) continue;
     const value = (field as HTMLInputElement).value;
+    // Blank only because the server fills it (a locked, required or hidden field): not an answer.
+    if (
+      !value &&
+      (field.matches('[type=hidden]') ||
+        (field.hasAttribute('data-st-bound') && field.matches('[readonly],[required]')))
+    )
+      continue;
     // A hidden field keeps what it carried before when the preview only has a sample in it.
     if (field.matches('[type=hidden]') && norm(name) in record) continue;
     record[norm(name)] = value.slice(0, 4000);
@@ -91,6 +108,7 @@ function queryValue(written: string | undefined): string | undefined {
 /** Starts over, e.g. when the person leaves the simulation for the map. */
 export function resetJourney() {
   record = Object.create(null);
+  ticked = Object.create(null);
   submitted = false;
   requested = [];
 }
@@ -189,7 +207,7 @@ export function applyJourney(
   // Going back shows a page as it was shown before, with the journey's values.
   const byLink = requested;
   requested = [];
-  if (!Object.keys(record).length) return;
+  if (!Object.keys(record).length && !Object.keys(ticked).length) return;
   const whole = arrivedBySubmit || revisit || route.includes('{');
   if (!whole && !byLink.length) return;
   const values: Record<string, string> = whole
@@ -208,6 +226,39 @@ export function applyJourney(
     const value = values[norm(String(property).split('.').pop()!)];
     if (value !== undefined)
       element.textContent = (value === literal) === ['eq', '=='].includes(operator) ? yes : no;
+  }
+  // A part shown or hidden by a yes/no field follows the box that was ticked for it.
+  if (whole)
+    for (const element of Array.from(doc.querySelectorAll('[data-st-follows]'))) {
+      const fields: [string, boolean][] = JSON.parse(element.getAttribute('data-st-follows')!);
+      if (fields.some(([field, yes]) => ticked[norm(field)] === !yes))
+        (element as HTMLElement).style.setProperty('display', 'none', 'important');
+    }
+  if (whole)
+    for (const element of Array.from(doc.querySelectorAll('[data-st-style-choice]'))) {
+      const [property, yes, no] = JSON.parse(element.getAttribute('data-st-style-choice')!);
+      const answer = ticked[norm(String(property).split('.').pop()!)];
+      if (answer !== undefined) element.setAttribute('style', answer ? yes : no);
+    }
+  if (whole)
+    for (const element of Array.from(doc.querySelectorAll('[data-st-text-choice]'))) {
+      const [property, yes, no] = JSON.parse(element.getAttribute('data-st-text-choice')!);
+      const answer = ticked[norm(String(property).split('.').pop()!)];
+      if (answer !== undefined) element.textContent = answer ? yes : no;
+    }
+  // A search shows its own terms again above what it found.
+  if (whole)
+    for (const field of Array.from(doc.querySelectorAll('[data-st-search-field]'))) {
+      const value = values[norm(field.getAttribute('name') || '')];
+      if (value === undefined) continue;
+      if (field.localName !== 'select') (field as HTMLInputElement).value = value;
+      else if (Array.from((field as HTMLSelectElement).options).some((o) => o.value === value))
+        (field as HTMLSelectElement).value = value;
+    }
+  for (const element of Array.from(doc.querySelectorAll('[data-st-search-text]'))) {
+    const [name, blank, filled] = JSON.parse(element.getAttribute('data-st-search-text')!);
+    const value = values[norm(String(name))];
+    if (value !== undefined) element.textContent = value ? filled : blank;
   }
   for (const element of Array.from(doc.querySelectorAll('[data-st-component-id]'))) {
     const node: GraphNode | undefined = nodes.get(element.getAttribute('data-st-component-id')!);
@@ -250,6 +301,18 @@ export function applyJourney(
     // Inputs the server fills from its model (Spring form tags) show the journey's values.
     const name = element.getAttribute('name');
     if (!name || !a.model || !typed(element)) continue;
+    if (element.matches('[type=checkbox]')) {
+      const answer = ticked[norm(name)];
+      if (whole && answer !== undefined && alone(element))
+        (element as HTMLInputElement).checked = answer;
+      continue;
+    }
+    if (element.matches('[type=radio]')) {
+      const answer = values[norm(name)];
+      if (answer !== undefined)
+        (element as HTMLInputElement).checked = (element as HTMLInputElement).value === answer;
+      continue;
+    }
     const value = values[norm(name)];
     if (value === undefined) continue;
     if (element.localName === 'select') {

@@ -16,8 +16,11 @@ export function previewRoles(payload: Payload): Map<string, string> {
   return new Map([...roles].sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
+/** Someone who has not signed in yet, as on the application's own sign-in page. */
+export const VISITOR = '';
+
 /**
- * Whether an access expression holds for one signed-in role. Only role checks, `and`, `or` and
+ * Whether an access expression holds for one signed-in role, or for a visitor. Only role checks, `and`, `or` and
  * `not` are read; anything else is not known and answers undefined.
  */
 export function roleAllows(expression: string, role: string): boolean | undefined {
@@ -37,8 +40,10 @@ export function roleAllows(expression: string, role: string): boolean | undefine
     const value = roleAllows(negated[1], role);
     return value === undefined ? undefined : !value;
   }
-  if (/^(?:permitAll|isAuthenticated\(\)|isFullyAuthenticated\(\))$/.test(text)) return true;
-  if (/^(?:denyAll|isAnonymous\(\))$/.test(text)) return false;
+  if (text === 'permitAll') return true;
+  if (text === 'denyAll') return false;
+  if (/^is(?:Fully)?Authenticated\(\)$/.test(text)) return role !== VISITOR;
+  if (text === 'isAnonymous()') return role === VISITOR;
   const check = /^has(?:Any)?(?:Role|Authority)\(([^()]*)\)$/.exec(text);
   const names = check
     ? [...check[1].matchAll(/['"]([\w-]+)['"]/g)].map((m) => m[1])
@@ -59,7 +64,7 @@ export function applyRole(doc: Document, role: string | undefined) {
       continue;
     }
     const hide =
-      !!role &&
+      role !== undefined &&
       Array.isArray(rules) &&
       rules.some((rule) => typeof rule === 'string' && roleAllows(rule, role) === false);
     node.toggleAttribute('data-st-role-hidden', hide);

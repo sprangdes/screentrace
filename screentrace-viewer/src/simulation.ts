@@ -421,12 +421,14 @@ function withOutcomes(payload: Payload, endpoint: string, result: Effect): Effec
   const others = known
     .filter((o) => !o.main)
     .flatMap((o) =>
-      o.to
-        .flatMap((to) =>
-          continueJourney(payload, screens(payload, to, [])).filter(
-            (s) => s.kind === 'navigate' && s.targetId,
-          ),
-        )
+      // Both modes of a page are weighed together: a new entry that fails stays a new entry.
+      continueJourney(
+        payload,
+        o.to.flatMap((to) => screens(payload, to, [])),
+      )
+        .filter((s) => s.kind === 'navigate' && s.targetId)
+        // An answer that can reach several pages stays on the one the request came from.
+        .sort((a, b) => Number(b.targetId === journeyScreen) - Number(a.targetId === journeyScreen))
         .slice(0, 1)
         .map((target): Effect => {
           const feedback = outcomeFeedback(o),
@@ -458,6 +460,9 @@ function withOutcomes(payload: Payload, endpoint: string, result: Effect): Effec
       alternatives: others,
     };
   };
+  // A box left unchecked stops in the browser; the server's own answers stay available (ADR 0196).
+  if (result.kind === 'invalid' && !result.choices?.length)
+    return { ...result, alternatives: others };
   return result.kind === 'navigate'
     ? attach(result)
     : ['form', 'choices', 'invalid'].includes(result.kind)
@@ -1101,10 +1106,12 @@ function alternativeConditions(b: Behavior, ids: string[]): string[] | undefined
 /** Request modes (ADR 0186) of the latest screens of this simulated journey, e.g. a renewal. */
 let journey: Record<string, boolean> = {};
 let journeyStates: Record<string, string> = {};
+let journeyScreen: string | undefined;
 export function setJourney(payload: Payload, screens: string[]) {
   const nodes = new Map(payload.graph.nodes.map((n) => [n.id, n]));
   journey = {};
   journeyStates = {};
+  journeyScreen = screens.at(-1);
   for (const id of [...screens].reverse()) {
     const { jspStateField: field, jspStateValue: value } = nodes.get(id)?.attributes || {};
     if (field && value && !(field in journeyStates)) journeyStates[field] = value;

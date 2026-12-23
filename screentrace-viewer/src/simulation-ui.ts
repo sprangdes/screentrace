@@ -1,11 +1,16 @@
-import { applyDataAction, setModelFeedback, setSubmittedValues } from './simulation-data';
+import {
+  applyDataAction,
+  projectSimulationData,
+  setModelFeedback,
+  setSubmittedValues,
+} from './simulation-data';
 import { needsSimulationSurface, simulationSurface } from './simulation-surface';
 import { assessSimulation, Effect, staticAction, choiceLeaves } from './simulation';
 import { previewElement, previewSelector, registerPreviewClone } from './preview';
 import { Payload, ElementRecord } from './contracts';
 import { element } from './text';
 import { revealInPreview } from './reveal';
-import { rememberRequest, rememberSubmission } from './journey-data';
+import { applyJourney, rememberRequest, rememberSubmission } from './journey-data';
 import { planRunner } from './plan-host';
 import { plansFor } from './page-plan';
 
@@ -191,6 +196,45 @@ export function outcomeButtons(outcomes: OutcomeChoice[]): HTMLElement[] {
   );
   return [...buttons, more];
 }
+/** What a click did; the page's own other contents stay offered beside it (ADR 0196). */
+function tell(status: Element, ...parts: HTMLElement[]) {
+  const kept = status.querySelectorAll('[data-outcome="content"],[data-outcome="empty"]');
+  status.replaceChildren(...parts, ...kept);
+}
+/** Content this place shows instead when the page has other data (ADR 0194). */
+export function offerAlternatives(doc: Document, status: Element | null | undefined) {
+  const groups = new Map<string, HTMLElement[]>();
+  doc.querySelectorAll<HTMLElement>('[data-st-alternative]').forEach((n) => {
+    const key = n.dataset.stAlternative!;
+    groups.set(key, [...(groups.get(key) || []), n]);
+  });
+  for (const members of groups.values()) {
+    if (!members.some((n) => n.hasAttribute('data-st-alternative-off'))) continue;
+    const swap = () => {
+      members.forEach((n) => n.toggleAttribute('data-st-alternative-off'));
+      offer();
+    };
+    let button: HTMLElement | undefined;
+    const offer = () => {
+      const text = members
+        .filter(
+          (n) =>
+            n.hasAttribute('data-st-alternative-off') &&
+            !n.parentElement?.closest('[data-st-alternative-off]'),
+        )
+        .map((n) => n.textContent || '')
+        .join(' ')
+        .trim()
+        .replace(/\s+/g, ' ');
+      const [next] = outcomeButtons([{ label: text.slice(0, 48) || '另一種內容', run: swap }]);
+      next.dataset.outcome = 'content';
+      if (button) button.replaceWith(next);
+      else status?.append(next);
+      button = next;
+    };
+    offer();
+  }
+}
 /** Whether a written request check holds for the submitted values; undefined when not known. */
 function requestHolds(when: string | undefined, form: HTMLFormElement | null, node: Element) {
   const match =
@@ -253,7 +297,7 @@ export function attachSimulation(
     picker = undefined;
   };
   const say = (text: string, action?: { label: string; run: () => void }) => {
-    status.replaceChildren(element('span', text));
+    tell(status, element('span', text));
     if (action) {
       const button = element('button', action.label, 'link-row inline');
       button.onclick = action.run;
@@ -640,14 +684,23 @@ export function attachSimulation(
   });
   let submittedBy: Element | undefined;
   const render = (effect: Effect, record: ElementRecord | undefined, node: Element) => {
-    status.replaceChildren();
+    tell(status);
     if (effect.kind === 'invalid') {
       say(effect.message || '請確認必填項目');
       const next = effect.choices?.[0];
-      if (next)
-        status.append(
-          ...outcomeButtons([{ label: '填妥後的結果', run: () => render(next, record, node) }]),
-        );
+      const answers =
+        effect.alternatives ||
+        (next?.kind === 'form' ? next.choices?.[0] : next)?.alternatives ||
+        [];
+      status.append(
+        ...outcomeButtons([
+          ...(next ? [{ label: '填妥後的結果', run: () => render(next, record, node) }] : []),
+          ...answers.map((answer) => ({
+            label: `略過瀏覽器檢查時，${answer.message || answer.label || ''}`,
+            run: () => render(answer, record, node),
+          })),
+        ]),
+      );
       markRequired(node);
       return;
     }
@@ -886,12 +939,35 @@ export function attachSimulation(
     };
     popupClose = dismiss;
     shut.onclick = dismiss;
+    let answers: OutcomeChoice[] = [];
     inner.onload = () => {
-      if (!inner.contentDocument?.body || !inner.getAttribute('srcdoc')) return;
-      inner.style.height = `${Math.max(200, inner.contentDocument.documentElement.scrollHeight)}px`;
+      const page = inner.contentDocument;
+      if (!page?.body || !inner.getAttribute('srcdoc')) return;
+      // A window's page answers like any other: its values, messages and other contents (ADR 0196).
+      const shown = inner.dataset.popup!,
+        bar = panel.querySelector('.prototype-status')!;
+      projectSimulationData(payload, shown, page);
+      applyJourney(payload, shown, page, '');
+      bar.replaceChildren(...outcomeButtons(answers));
+      answers = [];
+      const nothing = page.querySelector('[data-st-state="empty"]');
+      if (nothing) {
+        const [button] = outcomeButtons([
+          {
+            label:
+              (nothing.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) || '查無資料',
+            run: () => page.documentElement.setAttribute('data-st-show-state', 'empty'),
+          },
+        ]);
+        button.dataset.outcome = 'empty';
+        bar.append(button);
+      }
+      offerAlternatives(page, bar);
+      inner.style.height = `${Math.max(200, page.documentElement.scrollHeight)}px`;
       attachSimulation(payload, inner.dataset.popup!, inner, panel, {
         ...options,
-        focus: (next) => {
+        focus: (next, _notice, outcomes) => {
+          answers = outcomes || [];
           inner.dataset.popup = next;
           inner.srcdoc = options.html(next);
         },
@@ -918,7 +994,7 @@ export function attachSimulation(
       render(result.effect, result.record, form);
     },
     say: (parts) =>
-      status.replaceChildren(...parts.map((p) => (typeof p === 'string' ? element('span', p) : p))),
+      tell(status, ...parts.map((p) => (typeof p === 'string' ? element('span', p) : p))),
     html: options.html,
     openWindow,
     closeWindow: options.window?.close,
