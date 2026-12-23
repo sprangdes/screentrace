@@ -182,7 +182,7 @@ md 一律為 format_version 1，舊版 v2／v3 檔仍可開啟。格式、排序
 
 ## 開發與驗證
 
-開發與 CI 用 Maven Wrapper 固定 Maven 3.9.11（`./mvnw`，Windows 用 `mvnw.cmd`），第一次執行會下載並驗證 Maven；Node.js 需要 22 以上。
+開發與 CI 用 Maven Wrapper 固定 Maven 3.9.11（`./mvnw`，Windows 用 `mvnw.cmd`），第一次執行會下載並驗證 Maven；CI 會快取這份 Maven，下載失敗時自動重試；Node.js 需要 22 以上。
 
 ```bash
 npm --prefix screentrace-js ci --ignore-scripts

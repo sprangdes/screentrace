@@ -27,6 +27,34 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+      # The Maven that the wrapper downloads; `cache: maven` above only keeps the project's dependencies.
+      # The key covers the version, address and SHA-256, so changing any of them downloads Maven again.
+      - &maven-cache
+        name: Restore Maven
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper/dists
+          key: ${{ runner.os }}-maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      # Only a failed download of Maven is retried. A wrong SHA-256 or any other error fails at once,
+      # and the checks below run once, as before.
+      - &maven-install
+        name: Install Maven
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/maven-install.log"
+          wrapper=./mvnw
+          if [ "$RUNNER_OS" = Windows ]; then wrapper=./mvnw.cmd; fi
+          for attempt in 1 2 3 4 5; do
+            if "$wrapper" --version 2>&1 | tee "$log"; then exit 0; fi
+            grep -qE '(wget|curl): Failed to fetch|calling "DownloadFile"' "$log" || exit 1
+            if [ "$attempt" -lt 5 ]; then
+              delay=$((10 * 2 ** (attempt - 1)))
+              echo "::warning::Maven download failed on attempt $attempt; retrying in $delay seconds"
+              sleep "$delay"
+            fi
+          done
+          echo "::error::Maven could not be downloaded in 5 attempts"
+          exit 1
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -60,6 +88,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+      - *maven-cache
+      - *maven-install
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -80,6 +110,8 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
+      - *maven-cache
+      - *maven-install
       - name: Set vulnerability cache date
         id: cache-date
         run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
