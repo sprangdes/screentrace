@@ -233,7 +233,8 @@ public final class UrlResolution {
     if (path.startsWith("${")) path = path.replaceFirst("^\\$\\{", "{");
     if (path.startsWith("{")) {
       int end = path.indexOf('}');
-      if (!provenContext || end < 0 || contexts.isEmpty())
+      // The prefix is the request's own context path, whatever it is deployed under.
+      if (!provenContext || end < 0)
         return result(Confidence.UNRESOLVED, candidates, paths, diagnostics, evidence);
       path = path.substring(end + 1);
       paths.add(path);

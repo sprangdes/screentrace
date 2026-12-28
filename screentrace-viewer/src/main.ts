@@ -19,14 +19,22 @@ import { indexGraph, searchScreens } from './map';
 import { canvas, CanvasTransform, CanvasView } from './canvas';
 import { prototypeViewer } from './prototype';
 import { PrototypeHistory } from './prototype-history';
-import { apiPage } from './api-page';
+import { apiEndpoints, apiPage } from './api-page';
+import { callSources } from './usage';
+import { schemaPage } from './schema-page';
 import { screenPanel, PanelTab, showPanelTab } from './screen-panel';
 import { reviewStage, RailState, Stage } from './review-stage';
 import { featureMap } from './feature-map';
 import { features } from './shared/features';
 import { placeBadge, decisionLabel, decisionSwitch } from './review-ui';
 import { previewDocument, previewSelector } from './preview';
-import { generateMarkdown, importMarkdown, markdownSizeWarning } from './shared/review-md';
+import {
+  deliveryFiles,
+  generateMarkdown,
+  importMarkdown,
+  markdownSizeWarning,
+  zip,
+} from './shared/review-md';
 import {
   autosaveSupported,
   chooseSaveFile,
@@ -209,7 +217,7 @@ try {
   let reviewState = initial.state;
 
   // ---- view state
-  let page: 'screens' | 'api' | 'personas' = 'screens',
+  let page: 'screens' | 'api' | 'schema' | 'personas' = 'screens',
     current: string | undefined,
     filter: Filter = 'ALL',
     // The overview layout shown when no screen is open: the free map or the features (依角色步驟 is its own page).
@@ -220,6 +228,7 @@ try {
     fieldsOpen = false,
     highlightComponent: string | undefined,
     selectedApi: string | undefined,
+    selectedTable: string | undefined,
     personaId: string | undefined,
     panelTab: PanelTab = 'buttons',
     lastOverview: 'screens' | 'personas' = 'screens',
@@ -246,17 +255,21 @@ try {
   document.querySelector<HTMLElement>('#application')!.title = graph.application.name;
   const tabs = element('nav', undefined, 'page-tabs');
   tabs.setAttribute('aria-label', '主要分頁');
-  // Three places to work (ADR 0189): the overview in its layouts, the review of one screen, and the APIs.
+  // Four places to work (ADR 0189, 0199): the overview in its layouts, the review of one screen, the APIs and the
+  // database.
   const overviewTab = element('button', undefined, 'page-tab'),
     reviewTab = element('button', undefined, 'page-tab'),
-    apiTab = element('button', undefined, 'page-tab');
+    apiTab = element('button', undefined, 'page-tab'),
+    schemaTab = element('button', undefined, 'page-tab');
   overviewTab.append(element('span', '流程總覽'));
   reviewTab.append(element('span', '審查'));
   apiTab.append(element('span', 'API'));
+  schemaTab.append(element('span', 'Schema'));
   overviewTab.dataset.page = 'overview';
   reviewTab.dataset.page = 'review';
   apiTab.dataset.page = 'api';
-  tabs.append(overviewTab, reviewTab, apiTab);
+  schemaTab.dataset.page = 'schema';
+  tabs.append(overviewTab, reviewTab, apiTab, schemaTab);
   const actions = element('div', undefined, 'topbar-actions');
   const progress = element('details', undefined, 'progress-menu'),
     progressSummary = element('summary', undefined, 'progress-button'),
@@ -310,7 +323,7 @@ try {
     '在預覽中點連結或按鈕，會模擬前往的畫面；點輸入欄位或表格，右側欄會標出對應的欄位',
     '右側欄的「備註」可寫下修改意見或移除理由，會寫進 md 交給 AI',
     'API 頁可直接標記 API；與畫面標記推導的狀態不一致時列為衝突',
-    '標記會自動暫存在這個瀏覽器，但換電腦或清除瀏覽資料就會遺失；請用「交付 md」保存並交給 AI',
+    '標記會自動暫存在這個瀏覽器，但換電腦或清除瀏覽資料就會遺失；請存成進度檔，完成後用「交付 md」交給 AI',
   ]);
   helpList('狀態', [
     '綠色勾：保留',
@@ -462,7 +475,8 @@ try {
   let edits = 0;
   const persist = () => {
     edits++;
-    if (saveReview(storage, reviewState)) say('⚠ 無法暫存在瀏覽器，請用「交付 md」保存', 'error');
+    if (saveReview(storage, reviewState))
+      say('⚠ 無法暫存在瀏覽器，請在進度檔選單用「下載單一 md」保存', 'error');
   };
   // ---- keeping the marks: when the md was last downloaded, and whether marks exist that no file holds
   const exportKey = `screentrace:last-export:v1:${encodeURIComponent(graph.application.name)}:${payload.fingerprint}`;
@@ -585,15 +599,23 @@ try {
     download.dataset.unsaved = String(pending);
     download.title = [
       pending ? '有尚未保存到檔案的標記' : '',
-      lastExport ? `上次交付 md：${exportTime(lastExport)}` : '尚未交付過 md',
+      '下載一個 ZIP：總覽、每個功能一個檔案，以及資料庫、外部服務等共用檔案',
+      lastExport ? `上次下載：${exportTime(lastExport)}` : '尚未下載過',
     ]
       .filter(Boolean)
       .join('\n');
   };
+  /** The whole review as one md: what the automatic progress file holds, for browsers without it. */
+  const progressButton = (primary = false) => {
+    const button = menuButton('下載單一 md', () => void saveProgress(), primary);
+    button.dataset.mdProgress = 'true';
+    button.title = '整份內容與標記寫在同一個 md，之後可用「開啟 md」接續';
+    return button;
+  };
   const lastExportLine = () =>
     element(
       'p',
-      lastExport ? `上次交付 md：${exportTime(lastExport)}` : '這份報表尚未交付過 md。',
+      lastExport ? `上次下載：${exportTime(lastExport)}` : '這份報表尚未下載過 md。',
       'muted last-export',
     );
   const menuButton = (label: string, action: () => void, primary = false) => {
@@ -638,13 +660,9 @@ try {
     };
     if (fileState === 'unsupported') {
       text(
-        '這個瀏覽器不支援自動存檔。標記只暫存在這個瀏覽器，換電腦或清除瀏覽資料就會遺失；請用「交付 md」保存，之後用「開啟 md」接續。',
+        '這個瀏覽器不支援自動存檔。標記只暫存在這個瀏覽器，換電腦或清除瀏覽資料就會遺失；請用「下載單一 md」保存，之後用「開啟 md」接續。',
       );
-      savePanel.append(
-        lastExportLine(),
-        menuButton('交付 md', () => download.click(), true),
-        openMd,
-      );
+      savePanel.append(lastExportLine(), progressButton(true), openMd);
       return;
     }
     if (fileState === 'none') {
@@ -654,7 +672,7 @@ try {
           element('code', defaultFolder.name, 'panel-file'),
           '。進度檔會存成 ',
           element('code', folderName, 'panel-file'),
-          '，之後每次標記都會自動寫入。這個檔案就是要交給 AI 的 md。',
+          '，之後每次標記都會自動寫入。要交給 AI 時按「交付 md」。',
         );
         savePanel.append(
           line,
@@ -663,15 +681,11 @@ try {
           folderButton(true),
         );
       } else {
-        text('選擇一個 md 檔的存放位置，之後每次標記都會自動寫入。這個檔案就是要交給 AI 的 md。');
+        text('選擇一個 md 檔的存放位置，之後每次標記都會自動寫入。要交給 AI 時按「交付 md」。');
         savePanel.append(menuButton('選擇存放位置…', () => void choose(), true));
         if (folderSupported()) savePanel.append(folderButton(true));
       }
-      savePanel.append(
-        menuButton('交付 md', () => download.click()),
-        openMd,
-        lastExportLine(),
-      );
+      savePanel.append(progressButton(), openMd, lastExportLine());
       if (!promptDismissed)
         savePanel.append(
           menuButton('稍後再說', () => {
@@ -2018,7 +2032,8 @@ try {
     shell.dataset.page = page;
     const zoomed = page === 'screens' && !!current;
     // The top bar shows the layouts on an overview and the review's progress, file and delivery on the review.
-    header.dataset.view = page === 'api' ? 'api' : zoomed ? 'review' : 'overview';
+    header.dataset.view =
+      page === 'api' || page === 'schema' ? 'api' : zoomed ? 'review' : 'overview';
     shell.dataset.review = String(zoomed);
     if (!zoomed) detailsCollapsed = false;
     syncList();
@@ -2029,6 +2044,7 @@ try {
     );
     reviewTab.setAttribute('aria-current', page === 'screens' && current ? 'page' : 'false');
     apiTab.setAttribute('aria-current', page === 'api' ? 'page' : 'false');
+    schemaTab.setAttribute('aria-current', page === 'schema' ? 'page' : 'false');
     if (page === 'personas' || (page === 'screens' && !current))
       lastOverview = page === 'personas' ? 'personas' : 'screens';
     renderProgress();
@@ -2054,6 +2070,26 @@ try {
       simulation = undefined;
       return;
     }
+    if (page === 'schema') {
+      main.replaceChildren(
+        schemaPage(index, {
+          selected: selectedTable,
+          onSelect: (id) => {
+            selectedTable = id;
+          },
+          links: {
+            api: (id) => showEndpoint(id),
+            service: (id) => showApi(id),
+            screen: (id) => openScreen(id),
+          },
+        }),
+      );
+      view = undefined;
+      frame = undefined;
+      viewer = undefined;
+      simulation = undefined;
+      return;
+    }
     if (page === 'api') {
       const apis = apiPage(index, reviewState, {
         selected: selectedApi,
@@ -2061,6 +2097,8 @@ try {
           selectedApi = id;
         },
         onCaller: (screenId, componentId) => openScreen(screenId, { component: componentId }),
+        onEndpoint: (id) => showEndpoint(id),
+        onTable: (id) => showSchema(id),
         setApi: decide.api,
         setNote: note.api,
         commitNote: note.commit,
@@ -2237,6 +2275,37 @@ try {
     current = undefined;
     render();
   };
+  /** An API or a job on the API page; a screen's own URL at the button that calls it, or the screen it shows. */
+  const showEndpoint = (id: string) => {
+    const node = index.nodes.get(id);
+    if (node?.type !== 'ENDPOINT' || apiEndpoints(index).some((n) => n.id === id)) {
+      showApi(id);
+      return;
+    }
+    const caller = callSources(graph).get(id)?.[0];
+    if (caller) {
+      openScreen(caller.screenId, { component: caller.componentId });
+      return;
+    }
+    const handlers = (graph.relationships || [])
+        .filter((e) => e.type === 'HANDLED_BY' && e.from === id)
+        .map((e) => e.to),
+      shown = (graph.relationships || []).find(
+        (e) =>
+          (handlers.includes(e.from) || e.from === id) &&
+          ['RENDERS', 'FORWARDS_TO'].includes(e.type) &&
+          index.nodes.get(e.to)?.type === 'SCREEN',
+      );
+    if (shown) openScreen(shown.to);
+    else showApi(id);
+  };
+  const showSchema = (id?: string) => {
+    setPresenting(false);
+    page = 'schema';
+    if (id) selectedTable = id;
+    current = undefined;
+    render();
+  };
   // The overview returns to the layout last shown; the review returns to the screen last open, or the next undecided one.
   overviewTab.onclick = () => {
     if (page === 'personas' || (page === 'screens' && !current)) return;
@@ -2253,6 +2322,7 @@ try {
     if (id) openScreen(id);
   };
   apiTab.onclick = () => showApi();
+  schemaTab.onclick = () => showSchema();
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   const applySearch = () => renderSidebar();
   search.oninput = () => {
@@ -2274,35 +2344,61 @@ try {
   };
 
   // ---- md download / open
+  const save = (content: BlobPart, type: string, name: string) => {
+    const url = URL.createObjectURL(new Blob([content], { type })),
+      link = element('a');
+    link.href = url;
+    link.download = name;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const noteExport = () => {
+    exportedEdits = edits;
+    lastExport = new Date();
+    try {
+      storage?.setItem(
+        exportKey,
+        JSON.stringify({ at: lastExport.toISOString(), marks: marksHash(reviewState) }),
+      );
+    } catch {
+      /* the time is only a convenience */
+    }
+    renderFile();
+  };
+  // The delivery is a folder in one ZIP: every browser can save it, and nothing old stays in it (ADR 0205).
   download.onclick = async () => {
     download.disabled = true;
     try {
-      const md = await generateMarkdown(mdPayload, reviewState),
-        url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' })),
-        link = element('a');
-      link.href = url;
-      link.download = 'screentrace-review.md';
-      link.hidden = true;
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      exportedEdits = edits;
-      lastExport = new Date();
-      try {
-        storage?.setItem(
-          exportKey,
-          JSON.stringify({ at: lastExport.toISOString(), marks: marksHash(reviewState) }),
-        );
-      } catch {
-        /* the time is only a convenience */
-      }
-      renderFile();
-      say(markdownSizeWarning(md) ? 'md 超過 5 MB，仍完整下載' : '已下載 md');
+      const now = new Date(),
+        folder = `screentrace-${payload.graph.application.name.replace(/[^\p{L}\p{N}._-]+/gu, '-').slice(0, 60)}`,
+        files = await deliveryFiles(mdPayload, reviewState, { generatedAt: now.toISOString() });
+      save(
+        zip(
+          files.map((f) => ({ path: `${folder}/${f.path}`, text: f.text })),
+          now,
+        ),
+        'application/zip',
+        `${folder}.zip`,
+      );
+      noteExport();
+      say(`已下載 ZIP（${files.length} 個檔案）`);
     } catch (error) {
       say(`下載失敗：${String(error)}`, 'error');
     } finally {
       download.disabled = false;
+    }
+  };
+  const saveProgress = async () => {
+    try {
+      const md = await generateMarkdown(mdPayload, reviewState);
+      save(md, 'text/markdown;charset=utf-8', 'screentrace-review.md');
+      noteExport();
+      say(markdownSizeWarning(md) ? 'md 超過 5 MB，仍完整下載' : '已下載 md');
+    } catch (error) {
+      say(`下載失敗：${String(error)}`, 'error');
     }
   };
   openMd.onclick = () => {
@@ -2417,7 +2513,7 @@ try {
   );
   setTimeout(() => prepare(nextUndecidedId()), 1000);
 
-  if (!storage) say('⚠ 無法暫存在瀏覽器，請用「交付 md」保存', 'error');
+  if (!storage) say('⚠ 無法暫存在瀏覽器，請在進度檔選單用「下載單一 md」保存', 'error');
   renderFile();
   if (fileState === 'none') {
     const startEdits = edits;

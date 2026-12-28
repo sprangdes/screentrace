@@ -6,6 +6,8 @@ The executable POC supports server-rendered JSP applications using Struts 1, Str
 
 WP74 adds source-proven Java resolver defaults, relative redirects to public views, finite conditional form targets, native DOM/class/date/key filtering, local template styles, and direct submitted scalar-field demonstrations. Custom DAO and external HTTP collection results remain unsupported; source missing views are not invented. See [ADR 0094](adr/0094-public-batch4-workflow-repairs.md).
 
+R121 adds what the application uses behind its screens, read from source only: SOAP and HTTP services with their request and response formats (ADR 0198), and database connections, tables and columns from SQL, DDL and mappings (ADR 0199), shown on the API page and on a separate Schema page. ScreenTrace does not connect to a database or a service and does not provide a mock server.
+
 ## Prototype and Edit Mode Contract
 
 Edit Mode operates on a framework-neutral prototype model containing screen/component IDs, bounds, style overrides, actions, source locations, and confidence. User edits are persisted as an overlay and never mutate the source-derived Application Graph or the analyzed application. Current status: only the core `EditOverlay` model exists; no viewer or CLI feature creates or saves overlays. The user-facing non-destructive marking is the review KEEP/REMOVE decision stored in the review md.

@@ -365,6 +365,14 @@ public final class GraphIntegrityValidator {
               Set.of(NodeType.SCREEN, NodeType.HANDLER, NodeType.COMPONENT),
               Set.of(NodeType.ENDPOINT, NodeType.INTEGRATION),
               errors);
+      case ACCESSES ->
+          requireTarget(
+              edge,
+              from,
+              to,
+              Set.of(NodeType.SCREEN, NodeType.HANDLER),
+              Set.of(NodeType.DATABASE_OBJECT),
+              errors);
       case DECLARED_BY, DEFINED_IN -> {
         /* Evidence-bearing provenance is intentionally framework-neutral. */
       }

@@ -6,7 +6,7 @@ const kinds = new Set(
   ),
 );
 const types = new Set(
-  'SCREEN ENTRY_POINT HANDLER VIEW COMPONENT ENDPOINT SOURCE_ARTIFACT FORM_MODEL TEMPLATE_FRAGMENT INTEGRATION'.split(
+  'SCREEN ENTRY_POINT HANDLER VIEW COMPONENT ENDPOINT SOURCE_ARTIFACT FORM_MODEL TEMPLATE_FRAGMENT INTEGRATION DATABASE_OBJECT DATA_SOURCE'.split(
     ' ',
   ),
 );
@@ -109,6 +109,7 @@ export function strictGraph(graph: Graph): Graph {
       ['SCREEN', 'HANDLER', 'COMPONENT'],
       ['ENDPOINT', 'INTEGRATION'],
     ],
+    ACCESSES: [['SCREEN', 'HANDLER'], ['DATABASE_OBJECT']],
   };
   const edgeIds = new Set<string>(),
     edges = graph.relationships || [],

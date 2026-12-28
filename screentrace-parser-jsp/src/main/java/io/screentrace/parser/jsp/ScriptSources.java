@@ -8,6 +8,7 @@ import io.screentrace.scanner.*;
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Source collection only. Never loads target classes or JavaScript modules. */
@@ -48,6 +49,18 @@ public final class ScriptSources {
       SourceLocation source,
       boolean scopeProven,
       String kind) {}
+
+  private static final Pattern CONTEXT_EXPRESSION =
+      Pattern.compile("<%=\\s*request\\s*\\.\\s*getContextPath\\(\\s*\\)\\s*;?\\s*%>");
+
+  /** The scriptlet spelling of the application's context path, written as its EL spelling. */
+  static String contextPath(String text) {
+    return text == null || !text.contains("getContextPath")
+        ? text
+        : CONTEXT_EXPRESSION
+            .matcher(text)
+            .replaceAll(Matcher.quoteReplacement("${pageContext.request.contextPath}"));
+  }
 
   private static final Pattern PREFIX =
       Pattern.compile(
@@ -193,8 +206,9 @@ public final class ScriptSources {
         if (!MarkupTag.VOID_ELEMENTS.contains(name) && source.charAt(tag.end() - 1) != '/')
           scopes.add(name);
       }
-      // A scriptlet (not a comment or directive) can define anything.
-      if (source.contains("<%") && source.replaceAll("(?s)<%--.*?--%>|<%@.*?%>", "").contains("<%"))
+      // A scriptlet (not a comment, a directive or a printed value) can define anything.
+      if (source.contains("<%")
+          && source.replaceAll("(?s)<%--.*?--%>|<%[@=].*?%>", "").contains("<%"))
         unknownDefinitions = true;
     }
     Map<String, String> moduleFiles = new TreeMap<>();
@@ -340,7 +354,7 @@ public final class ScriptSources {
         dom.add(element);
         if (name.equals("script")) {
           if (tag.attribute("src") != null) {
-            String raw = tag.attribute("src"),
+            String raw = contextPath(tag.attribute("src")),
                 target = withoutPathParameters(raw),
                 status = "CONFIRMED";
             List<AnalysisEvidence> evidence = new ArrayList<>();
@@ -365,7 +379,9 @@ public final class ScriptSources {
               if (prefix.matches()) {
                 String variable = prefix.group(1);
                 var definitions = defs.getOrDefault(variable, List.of());
-                if (definitions.isEmpty() && !unknownDefinitions) {
+                // No page can put another object in the place of the implicit pageContext.
+                if (definitions.isEmpty()
+                    && (!unknownDefinitions || variable.startsWith("pageContext."))) {
                   target = prefix.group(2);
                   status = "INFERRED";
                 } else if (definitions.size() == 1) {

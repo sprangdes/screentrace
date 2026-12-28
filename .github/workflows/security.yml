@@ -77,6 +77,12 @@ jobs:
       # The desktop app's launcher helpers and the CLI `desktop` commands it runs (ADR 0190).
       - name: Test desktop app commands
         run: node --test screentrace-desktop/*.test.mjs screentrace-cli/src/test/desktop.test.mjs
+      # Three made-up projects through the built CLI: external services, tables, call chains, checks and the md.
+      - name: Test the backend analysis and the delivered md
+        run: |
+          # Page scripts are read by screentrace-js, which needs its parsers.
+          npm --prefix screentrace-js ci --ignore-scripts
+          node --test screentrace-cli/src/test/backend-resources.test.mjs
 
   windows:
     runs-on: windows-2025

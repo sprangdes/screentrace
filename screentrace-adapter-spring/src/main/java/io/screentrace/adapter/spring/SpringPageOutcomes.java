@@ -359,11 +359,14 @@ final class SpringPageOutcomes {
       String ids = rule.parameters().getOrDefault("endpointIds", "");
       if (endpoints.stream().noneMatch(ids::contains)) continue;
       String own = rule.parameters().getOrDefault("groups", "");
+      // The rule names only endpoints that check its groups, unless the groups could not be read.
       boolean applies =
-          groups.isEmpty()
-              ? own.isEmpty()
-              : groups.stream()
-                  .anyMatch(g -> Pattern.compile("\\b" + g + "\\.class\\b").matcher(own).find());
+          rule.evidence().stream().noneMatch(e -> e.resolution() == ResolutionStatus.UNRESOLVED)
+              || (groups.isEmpty()
+                  ? own.isEmpty()
+                  : groups.stream()
+                      .anyMatch(
+                          g -> Pattern.compile("\\b" + g + "\\.class\\b").matcher(own).find()));
       String message = message(rule.message());
       if (!applies || message == null) continue;
       boolean blank =

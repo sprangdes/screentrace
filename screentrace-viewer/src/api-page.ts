@@ -13,7 +13,7 @@ import { decisionSwitch, decisionLabel } from './review-ui';
 import { componentLabelsForScreen, kindNames } from './labels';
 import { callerKind, Caller } from './usage';
 import { Index } from './map';
-import { Node, Evidence } from './contracts';
+import { Evidence, Node, Source } from './contracts';
 import { element } from './text';
 import { rolePartition, roleTint } from './personas';
 import { proportionBar } from './proportion';
@@ -23,9 +23,28 @@ import { splitter, SplitRange } from './splitter';
 import { backgroundJobs, jobTriggerLabels, BackgroundJob } from './shared/jobs';
 import { backendCalls } from './shared/review-md';
 import {
+  calculations,
+  databaseObjects,
+  externalServices,
+  ExternalService,
+  starters,
+  unfollowedCalls,
+} from './shared/backend';
+import { accessRules, serverChecks } from './shared/rules';
+import {
+  accessBadge,
+  accessSection,
+  BackendLinks,
+  calculationsSection,
+  checksSection,
+  serviceDetail,
+  unfollowedSection,
+} from './backend-view';
+import {
   priorText,
   stateChanges,
   stateLabel,
+  stateName,
   stateTransitions,
   stateTypes,
   StateType,
@@ -206,6 +225,10 @@ export interface ApiPageOptions {
   selected?: string;
   onSelect?: (id: string) => void;
   onCaller: (screenId: string, componentId?: string) => void;
+  /** Opens an endpoint this page does not list: a screen's own URL. */
+  onEndpoint?: (id: string) => void;
+  /** Opens a table on the Schema page. */
+  onTable?: (id: string) => void;
   /** Marking an API directly; without it the page only reads. */
   setApi?: (id: string, value: Decision) => void;
   setNote?: (id: string, note: DecisionNote) => void;
@@ -394,7 +417,28 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
           .toLowerCase(),
       ]),
     );
-  const known = (id: string) => byId.has(id) || jobById.has(id) || stateById.has(id);
+  // Operations of other systems the APIs and jobs call (ADR 0198).
+  const services = externalServices(index.graph),
+    serviceById = new Map(services.map((s) => [s.node.id, s])),
+    serviceSearch = new Map(
+      services.map((s) => [
+        s.node.id,
+        [
+          '外部服務',
+          s.protocol,
+          s.service,
+          s.operation,
+          ...s.addresses.flatMap((a) => [a.url, a.key || '']),
+          ...s.usages.map((u) => u.in),
+        ]
+          .join(' ')
+          .toLowerCase(),
+      ]),
+    ),
+    tables = databaseObjects(index.graph),
+    startersOf = starters(index.graph);
+  const known = (id: string) =>
+    byId.has(id) || jobById.has(id) || stateById.has(id) || serviceById.has(id);
   // Arriving from a screen for one API: show it whatever the list was narrowed to before.
   if (options.selected && known(options.selected)) {
     memory.query = '';
@@ -505,6 +549,96 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     return box;
   };
 
+  /** Operations of other systems, as one group right after the APIs. */
+  const serviceGroup = (items: ExternalService[]) => {
+    const { box, body } = group('外部服務', items.length, false);
+    box.classList.add('api-service-group');
+    box.dataset.serviceGroup = 'true';
+    for (const service of items) {
+      const row = element('button', undefined, 'api-row api-job-row');
+      row.type = 'button';
+      row.setAttribute('role', 'option');
+      row.dataset.apiRow = service.node.id;
+      row.dataset.serviceRow = service.node.id;
+      row.title = `${service.protocol} ${service.operation || service.node.name}`;
+      const text = element('span', undefined, 'api-job-text');
+      text.append(
+        element('span', service.operation || '無法確定的呼叫', 'api-job-when'),
+        element('span', service.service || service.usages[0]?.in || service.client, 'api-job-name'),
+      );
+      row.append(element('span', service.protocol, 'job-badge service-badge'), text);
+      row.onclick = () => select(service.node.id);
+      body.append(row);
+    }
+    return box;
+  };
+  const links: BackendLinks = {
+    api: (id) => (known(id) ? select(id) : options.onEndpoint?.(id)),
+    service: (id) => select(id),
+    table: (id) => options.onTable?.(id),
+    screen: (id) => options.onCaller(id),
+  };
+  /** The tables and other systems a handler's code reaches, with what it does to each. */
+  const backendSections = (handlers: Node[], endpoint?: Node) => {
+    const ids = new Set(handlers.map((h) => h.id)),
+      result: HTMLElement[] = [],
+      access = [...(endpoint ? accessRules(endpoint) : []), ...handlers.flatMap(accessRules)],
+      checks = handlers.flatMap(serverChecks);
+    if (access.length) result.push(accessSection(access));
+    if (checks.length) result.push(checksSection(checks));
+    const usedServices = services.filter((s) =>
+      s.usages.some((u) => u.from.some((f) => ids.has(f.id))),
+    );
+    if (usedServices.length) {
+      const box = section(`呼叫的外部服務 · ${usedServices.length} 個`);
+      box.dataset.apiSection = 'external-services';
+      for (const service of usedServices) {
+        const line = element('div', undefined, 'state-writer'),
+          link = element('button', service.operation || service.node.name, 'api-caller');
+        link.type = 'button';
+        link.dataset.serviceGoto = service.node.id;
+        link.onclick = () => links.service(service.node.id);
+        line.append(
+          element('span', service.protocol, 'job-badge service-badge'),
+          link,
+          element('span', service.service, 'muted'),
+        );
+        box.append(line);
+      }
+      result.push(box);
+    }
+    const usedTables = tables
+      .map((object) => ({
+        object,
+        usages: object.usages.filter((u) => u.from.some((f) => ids.has(f.id))),
+      }))
+      .filter((t) => t.usages.length);
+    if (usedTables.length) {
+      const box = section(`用到的資料表 · ${usedTables.length} 個`);
+      box.dataset.apiSection = 'tables';
+      for (const { object, usages } of usedTables) {
+        const line = element('div', undefined, 'state-writer'),
+          link = element('button', object.name, 'api-caller');
+        link.type = 'button';
+        link.dataset.schemaGoto = object.node.id;
+        link.onclick = () => links.table(object.node.id);
+        line.append(
+          link,
+          ...[...new Set(usages.flatMap((u) => u.access))].map(accessBadge),
+          element('span', [...new Set(usages.map((u) => u.in))].join('、'), 'muted'),
+        );
+        if (object.comment) line.append(element('span', object.comment, 'muted'));
+        box.append(line);
+      }
+      result.push(box);
+    }
+    const computed = handlers.flatMap((h) => calculations(h));
+    if (computed.length) result.push(calculationsSection(computed));
+    const lost = handlers.flatMap((h) => unfollowedCalls(h));
+    if (lost.length) result.push(unfollowedSection(lost));
+    return result;
+  };
+
   /** The enum states, as one group after the jobs. */
   const stateGroup = (items: StateType[]) => {
     const { box, body } = group('資料狀態', items.length, false);
@@ -524,7 +658,7 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
           type.values.map((v) => stateLabel(v.value, v.label)).join('、') || type.name,
           'api-job-when',
         ),
-        element('span', `${type.name}・${type.fields.join('、')}`, 'api-job-name'),
+        element('span', stateName(type.name, type.fields.join('、'), '・'), 'api-job-name'),
       );
       row.append(element('span', `${type.values.length} 種`, 'job-badge state-badge'), text);
       row.onclick = () => select(id);
@@ -538,7 +672,7 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
       const link = element('button', label, 'api-caller');
       link.type = 'button';
       link.dataset.stateGoto = id;
-      link.onclick = () => select(id);
+      link.onclick = () => links.api(id);
       box.append(link);
     };
     for (const endpoint of writer.endpoints)
@@ -564,6 +698,12 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     return line;
   };
 
+  const fileLine = (what: string, source?: Source) => {
+    const line = element('div', undefined, 'state-writer');
+    line.append(element('span', what, 'muted'));
+    if (source?.file) line.append(element('code', `${source.file}:${source.line}`, 'api-source'));
+    return line;
+  };
   const renderState = (type: StateType) => {
     const id = `state:${type.name}`,
       inner = element('div', undefined, 'api-detail-inner');
@@ -633,7 +773,12 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
         words.dataset.stateWords = value.value;
         box.append(words);
       }
+      const scripts = type.scripts.filter((s) => s.value === value.value),
+        defaults = type.defaults.filter((d) => d.value === value.value);
+      for (const script of scripts) box.append(fileLine(`SQL 檔的 ${script.how}`, script.source));
       if (!value.writers.length)
+        for (const item of defaults) box.append(fileLine('資料表的預設值', item.source));
+      if (!value.writers.length && !scripts.length && !defaults.length)
         box.append(element('p', '原始碼中找不到設成這個值的地方。', 'muted'));
       for (const writer of value.writers) box.append(writerLine(writer));
       inner.append(box);
@@ -656,7 +801,7 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     box.dataset.apiSection = 'state-changes';
     for (const change of rows) {
       const line = element('div', undefined, 'state-writer'),
-        link = element('button', `${change.enum}.${change.field}`, 'api-caller');
+        link = element('button', stateName(change.enum, change.field), 'api-caller');
       link.type = 'button';
       link.dataset.stateGoto = `state:${change.enum}`;
       link.onclick = () => select(`state:${change.enum}`);
@@ -748,6 +893,7 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     inner.append(calls);
     const changed = changesSection([job.node]);
     if (changed) inner.append(changed);
+    inner.append(...backendSections([job.node]));
     detail.append(inner);
     detail.scrollTop = 0;
   };
@@ -778,10 +924,13 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     list.replaceChildren();
     const query = memory.query.trim().toLowerCase(),
       shownJobs = jobs.filter((j) => !query || jobSearch.get(j.node.id)!.includes(query)),
+      shownServices = services.filter(
+        (s) => !query || serviceSearch.get(s.node.id)!.includes(query),
+      ),
       shownStates = states.filter(
         (t) => !query || stateSearch.get(`state:${t.name}`)!.includes(query),
       );
-    if (!shown.length && !shownJobs.length && !shownStates.length)
+    if (!shown.length && !shownJobs.length && !shownStates.length && !shownServices.length)
       list.append(element('p', '沒有符合的 API', 'empty-list'));
     for (const key of keys) {
       const items = groups
@@ -808,6 +957,7 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
       }
       list.append(box);
     }
+    if (shownServices.length) list.append(serviceGroup(shownServices));
     if (shownJobs.length) list.append(jobGroup(shownJobs));
     if (shownStates.length) list.append(stateGroup(shownStates));
     // Keep the selection on a visible API; when it is filtered away, the first one shown takes its place.
@@ -1286,6 +1436,12 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
       renderJob(job);
       return;
     }
+    const service = selected ? serviceById.get(selected) : undefined;
+    if (service) {
+      detail.append(serviceDetail(service, startersOf, links));
+      detail.scrollTop = 0;
+      return;
+    }
     const stateType = selected ? stateById.get(selected) : undefined;
     if (stateType) {
       renderState(stateType);
@@ -1382,6 +1538,7 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     }
     const changed = changesSection(record.handlers);
     if (changed) inner.append(changed);
+    inner.append(...backendSections(record.handlers, record.node));
     detail.append(inner);
     detail.scrollTop = 0;
   };
