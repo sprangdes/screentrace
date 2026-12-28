@@ -224,8 +224,7 @@ public final class BackgroundJobs {
                     p -> {
                       Map<String, Object> row = new LinkedHashMap<>();
                       row.put("from", p.from());
-                      row.put(
-                          "source", Map.of("file", p.source().file(), "line", p.source().line()));
+                      row.put("source", place(p.source()));
                       return row;
                     })
                 .toList();
@@ -1111,5 +1110,13 @@ public final class BackgroundJobs {
     } catch (JsonProcessingException error) {
       throw new IllegalStateException("Cannot serialize background job data", error);
     }
+  }
+
+  /** A source place whose parts always come in the same order; {@code Map.of} does not keep one. */
+  private static Map<String, Object> place(SourceLocation source) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("file", source.file());
+    row.put("line", source.line());
+    return row;
   }
 }

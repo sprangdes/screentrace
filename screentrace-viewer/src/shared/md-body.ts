@@ -108,7 +108,8 @@ const LETTERS: Record<string, string> = {
   view: 'W',
   template_fragment: 'P',
 };
-const ID = /^([a-z_]+):([0-9a-f]{8})-([0-9a-f]{4})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ID =
+  /^([a-z_]+):(?:([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|js:([0-9a-f]{8})[0-9a-f]{16})$/;
 
 /**
  * IDs shortened to a letter and the first characters of their UUID. They stay recognizable in the
@@ -125,7 +126,7 @@ function shortIds(graph: Graph): Map<string, string> {
   for (const id of ids) {
     const match = ID.exec(id);
     if (!match || !LETTERS[match[1]]) continue;
-    const short = `${LETTERS[match[1]]}-${match[2]}`;
+    const short = `${LETTERS[match[1]]}-${match[2] || match[3]}`;
     taken.set(short, [...(taken.get(short) || []), id]);
     result.set(id, short);
   }
@@ -234,10 +235,16 @@ export class MdBody {
   readonly objects: DatabaseObject[];
   readonly usage: ReturnType<typeof deriveApiUsage>;
   readonly notes: ReturnType<typeof exportableNotes>;
-  /** Components several screens show, by the screens that show them. */
-  readonly groups: { name: string; screens: string[]; components: Node[] }[] = [];
+  /** What several screens hold alike: components, and what their shared scripts do on load. */
+  readonly groups: {
+    name: string;
+    screens: string[];
+    components: Node[];
+    behaviors: Behavior[];
+  }[] = [];
   private readonly groupsOf = new Map<string, string[]>();
   private readonly grouped = new Set<string>();
+  private readonly loading = new Map<string, Behavior[]>();
   private readonly short: Map<string, string>;
   private readonly names: Map<string, string>;
   private readonly usedFiles = new Set<string>();
@@ -350,6 +357,7 @@ export class MdBody {
         (e) =>
           e.source &&
           !e.source.file.startsWith('workspace:') &&
+          e.source.file !== '.' &&
           !(target && e.source.file === target.file && e.source.line === target.line),
       );
     return this.evidence(own.length ? own : b.evidence, base);
@@ -413,7 +421,16 @@ export class MdBody {
   // ---- shared parts
 
   private group() {
-    const sets = new Map<string, { screens: string[]; components: Node[] }>();
+    const sets = new Map<
+        string,
+        { screens: string[]; components: Node[]; behaviors: Behavior[] }
+      >(),
+      setOf = (screens: string[]) => {
+        const key = screens.join('\n'),
+          set = sets.get(key) || { screens, components: [], behaviors: [] };
+        sets.set(key, set);
+        return set;
+      };
     for (const [id, owners] of this.index.owners) {
       const component = this.nodes.get(id);
       if (!component) continue;
@@ -423,10 +440,36 @@ export class MdBody {
       for (const screen of screens)
         this.componentsOf.set(screen, [...(this.componentsOf.get(screen) || []), component]);
       if (screens.length < 2) continue;
-      const key = screens.join('\n'),
-        set = sets.get(key) || { screens, components: [] };
-      set.components.push(component);
-      sets.set(key, set);
+      setOf(screens).components.push(component);
+    }
+    // A script every page includes does the same on each: one behavior per screen, said once.
+    const same = new Map<string, Map<string, Behavior>>();
+    for (const b of [...(this.graph.behaviors || [])].sort((a, b) => order(a.id, b.id))) {
+      const screen = rootTrigger(this.index, b);
+      if (this.nodes.get(screen || '')?.type !== 'SCREEN') continue;
+      if (this.screenDecision(screen!) === 'REMOVE') continue;
+      const key = JSON.stringify([
+          b.event,
+          b.type,
+          b.targetId,
+          b.expression,
+          b.guard || b.condition,
+          (b.evidence || [])
+            .map((e) => `${e.resolution} ${e.source?.file}:${e.source?.line}`)
+            .sort(order),
+        ]),
+        by = same.get(key) || new Map<string, Behavior>();
+      if (!by.has(screen!)) by.set(screen!, b);
+      same.set(key, by);
+    }
+    for (const by of same.values()) {
+      const screens = this.screens.filter((s) => by.has(s.id)).map((s) => s.id);
+      if (screens.length > 1) setOf(screens).behaviors.push(by.get(screens[0])!);
+      else
+        this.loading.set(screens[0], [
+          ...(this.loading.get(screens[0]) || []),
+          by.get(screens[0])!,
+        ]);
     }
     for (const list of this.componentsOf.values()) list.sort((a, b) => this.byPlace(a, b));
     for (const [, set] of [...sets].sort(
@@ -527,7 +570,12 @@ export class MdBody {
   }
 
   /** The rows for components: what they do, and what the fields hold. */
-  private components(list: Node[], base: string | undefined, screen?: string): string[] {
+  private components(
+    list: Node[],
+    base: string | undefined,
+    screen: string | undefined,
+    load: Behavior[],
+  ): string[] {
     const out: string[] = [],
       notes =
         screen && Object.hasOwn(this.notes.components, screen)
@@ -572,18 +620,17 @@ export class MdBody {
         ]);
       }
     }
-    if (screen)
-      for (const b of (behaviors.get(screen) || []).sort((a, b) => order(a.id, b.id)))
-        rows.push([
-          this.ref(b.id),
-          '—',
-          '載入時／未解析來源',
-          ...this.behavior(b),
-          this.proof(b, base),
-          '—',
-          '—',
-          '—',
-        ]);
+    for (const b of load)
+      rows.push([
+        this.ref(b.id),
+        '—',
+        '載入時／未解析來源',
+        ...this.behavior(b),
+        this.proof(b, base),
+        '—',
+        '—',
+        '—',
+      ]);
     if (rows.length)
       out.push(
         compact(
@@ -726,17 +773,28 @@ export class MdBody {
     return {
       ids: [group.name, ...group.components.map((c) => c.id)],
       render: () => {
-        const base = mostUsed(group.components.map((c) => c.source?.file));
+        const base = mostUsed(
+            group.components.length
+              ? group.components.map((c) => c.source?.file)
+              : group.behaviors.flatMap((b) => (b.evidence || []).map((e) => e.source?.file)),
+          ),
+          ids = new Set(group.components.map((c) => c.id)),
+          next = unique(
+            this.index.relations
+              .filter((r) => r.from === group.screens[0] && r.triggers.some((t) => ids.has(t)))
+              .map((r) => r.to),
+          );
         return [
           `### 共用元件 ${group.name}`,
           [
             `- 出現在 ${group.screens.length} 個畫面:${group.screens.map((id) => this.ref(id)).join('、')}`,
             base ? `- 來源:${code(this.fileName(base))}` : '',
+            next.length ? `- 前往:${next.map((id) => this.named(id)).join('、')}` : '',
             '- 決定沿用各畫面;有個別標記的列在該畫面。',
           ]
             .filter(Boolean)
             .join('\n'),
-          ...this.components(group.components, base),
+          ...this.components(group.components, base, undefined, group.behaviors),
         ].join('\n\n');
       },
     };
@@ -763,10 +821,12 @@ export class MdBody {
   private screen(screen: Node): string {
     const { graph, state, index } = this,
       decision = this.screenDecision(screen.id),
-      base = screen.source?.file,
+      own = (this.componentsOf.get(screen.id) || []).filter((c) => !this.grouped.has(c.id)),
+      // A Tiles definition is not where the page is written; its components are.
+      base = mostUsed(own.map((c) => c.source?.file)) || screen.source?.file,
       routes = joined((index.routes.get(screen.id) || []).map((r) => code(r, screen.source)));
     const facts = [
-      `- 名稱:${decision === 'REMOVE' ? '移除' : code(screen.name, screen.source)}${routes ? `;路由:${routes}` : ''}${screen.source ? `;來源:${this.at(screen.source)}` : ''}`,
+      `- 名稱:${decision === 'REMOVE' ? '移除' : code(screen.name, screen.source)}${routes ? `;路由:${routes}` : ''}${screen.source ? `;來源:${this.at(screen.source)}` : ''}${base && base !== screen.source?.file && decision !== 'REMOVE' ? `;以下 \`:行號\` 的檔案:${code(this.fileName(base))}` : ''}`,
     ];
     if (screenInherited(graph, state, screen.id))
       facts.push(
@@ -826,12 +886,15 @@ export class MdBody {
     const reached = this.reached(screen.id);
     if (reached) facts.push(`- 角色:${reached}`);
     const next = new Map<string, string[]>();
-    for (const r of index.relations)
-      if (r.from === screen.id)
-        next.set(r.to, [
-          ...(next.get(r.to) || []),
-          ...(r.triggers.length ? r.triggers : r.behaviorIds),
-        ]);
+    for (const r of index.relations) {
+      if (r.from !== screen.id) continue;
+      // Where the shared components lead is said with them.
+      const by = r.triggers.length
+        ? r.triggers.filter((id) => !this.grouped.has(id))
+        : r.behaviorIds;
+      if (r.triggers.length && !by.length) continue;
+      next.set(r.to, [...(next.get(r.to) || []), ...by]);
+    }
     if (next.size)
       facts.push(
         `- 前往:${[...next]
@@ -845,13 +908,7 @@ export class MdBody {
     const groups = this.groupsOf.get(screen.id);
     if (groups) facts.push(`- 另有共用元件:${groups.map((g) => this.ref(g)).join('、')}`);
     out[1] = facts.join('\n');
-    out.push(
-      ...this.components(
-        (this.componentsOf.get(screen.id) || []).filter((c) => !this.grouped.has(c.id)),
-        base,
-        screen.id,
-      ),
-    );
+    out.push(...this.components(own, base, screen.id, this.loading.get(screen.id) || []));
     const marked = (this.componentsOf.get(screen.id) || []).filter(
       (c) =>
         this.grouped.has(c.id) &&

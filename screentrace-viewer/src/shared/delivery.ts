@@ -47,14 +47,16 @@ interface Section {
 
 /** `features/01-order.md`: the number keeps the order and the name apart from every other. */
 function fileName(feature: Feature, at: number) {
-  const words = feature.label
-    .normalize('NFKD')
-    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
-    .replace(/[^A-Za-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase()
-    .slice(0, 40);
-  return `features/${String(at + 1).padStart(2, '0')}-${words || 'feature'}.md`;
+  const words = [feature.label, feature.value, feature.rule].map((text) =>
+    text
+      .normalize('NFKD')
+      .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+      .replace(/[^A-Za-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .toLowerCase()
+      .slice(0, 40),
+  );
+  return `features/${String(at + 1).padStart(2, '0')}-${words.find((w) => /[a-z]/.test(w))}.md`;
 }
 const part = (path: string, number: number) =>
   number ? path.replace(/\.md$/, `-${number + 1}.md`) : path;

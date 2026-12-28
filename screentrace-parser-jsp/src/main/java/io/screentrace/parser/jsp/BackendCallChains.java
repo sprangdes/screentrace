@@ -222,8 +222,7 @@ public final class BackendCallChains {
       var label = labels.label(change.enumName(), change.value());
       if (label != null) {
         row.put("label", label.text());
-        row.put(
-            "labelSource", Map.of("file", label.source().file(), "line", label.source().line()));
+        row.put("labelSource", place(label.source()));
         // The frontend calls this value by several words: every one, with where it is written.
         if (label.words().size() > 1)
           row.put(
@@ -231,11 +230,8 @@ public final class BackendCallChains {
               label.words().stream()
                   .map(
                       w ->
-                          Map.of(
-                              "text",
-                              w.text(),
-                              "source",
-                              Map.of("file", w.source().file(), "line", w.source().line())))
+                          new java.util.TreeMap<String, Object>(
+                              Map.of("text", w.text(), "source", place(w.source()))))
                   .toList());
       }
     }
@@ -257,7 +253,7 @@ public final class BackendCallChains {
     }
     row.put("resolution", change.resolution().name());
     if (change.reason() != null) row.put("reason", change.reason());
-    row.put("source", Map.of("file", change.source().file(), "line", change.source().line()));
+    row.put("source", place(change.source()));
     return row;
   }
 
@@ -1142,5 +1138,13 @@ public final class BackendCallChains {
   private static boolean annotated(Node declaration, String name) {
     return declaration instanceof ClassOrInterfaceDeclaration c
         && c.getAnnotations().stream().anyMatch(a -> a.getName().getIdentifier().equals(name));
+  }
+
+  /** A source place whose parts always come in the same order; {@code Map.of} does not keep one. */
+  private static Map<String, Object> place(SourceLocation source) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("file", source.file());
+    row.put("line", source.line());
+    return row;
   }
 }

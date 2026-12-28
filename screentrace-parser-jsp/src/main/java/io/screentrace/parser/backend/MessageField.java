@@ -55,9 +55,17 @@ final class MessageField {
       row.put(
           "expression",
           expression.length() > 120 ? expression.substring(0, 120) + "…" : expression);
-    if (source != null) row.put("source", Map.of("file", source.file(), "line", source.line()));
+    if (source != null) row.put("source", place(source));
     if (!children.isEmpty())
       row.put("children", children.stream().map(MessageField::json).toList());
+    return row;
+  }
+
+  /** A source place whose parts always come in the same order; {@code Map.of} does not keep one. */
+  private static Map<String, Object> place(SourceLocation source) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("file", source.file());
+    row.put("line", source.line());
     return row;
   }
 }
