@@ -15,6 +15,7 @@ import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.SuperExpr;
 import com.github.javaparser.ast.expr.ThisExpr;
 import com.github.javaparser.ast.type.ClassOrInterfaceType;
 import io.screentrace.core.ApplicationGraph;
@@ -23,6 +24,7 @@ import io.screentrace.core.ApplicationGraph.GraphNode;
 import io.screentrace.core.ApplicationGraph.NodeType;
 import io.screentrace.core.ApplicationGraph.ResolutionStatus;
 import io.screentrace.core.ApplicationGraph.SourceLocation;
+import io.screentrace.parser.backend.ProjectCalls;
 import io.screentrace.scanner.ProjectScanner.ProjectInventory;
 import io.screentrace.scanner.SafeProjectFiles;
 import java.nio.file.Path;
@@ -37,10 +39,11 @@ import java.util.TreeMap;
 
 /**
  * Backend calls from each handler into the project's own classes (service, DAO), as far as the
- * source proves them (ADR 0156). Only calls through a field whose declared type is a project class
- * or interface are followed; an interface with several project implementations is AMBIGUOUS and is
- * not followed further. Framework-neutral: it reads plain Java and needs only the handler's class
- * and method attributes. Nothing is executed.
+ * source proves them (ADR 0156, ADR 0200). Calls through fields, inherited ones too, local objects,
+ * static methods and inherited methods are followed; an interface with several project
+ * implementations is AMBIGUOUS and is not followed further, and a call on something the project
+ * does not declare is UNRESOLVED. Framework-neutral: it reads plain Java and needs only the
+ * handler's class and method attributes. Nothing is executed.
  */
 public final class BackendCallChains {
   /** Calls deeper than this from the handler are not followed (the md says so). */
@@ -66,6 +69,7 @@ public final class BackendCallChains {
 
   private final Map<String, List<Type>> bySimple = new TreeMap<>();
   private final Map<String, Type> byQualified = new TreeMap<>();
+  private final ProjectCalls project = new ProjectCalls();
 
   /** A project enum: its constants in declaration order (ADR 0160). */
   record EnumType(String name, String qualified, List<String> constants) {}
@@ -274,6 +278,7 @@ public final class BackendCallChains {
           bySimple.computeIfAbsent(declaration.getNameAsString(), k -> new ArrayList<>()).add(type);
           byQualified.put(qualified, type);
         }
+        project.add(unit, path);
         comparedFields(unit);
         for (var declaration : unit.findAll(EnumDeclaration.class)) {
           String qualified =
@@ -289,6 +294,7 @@ public final class BackendCallChains {
       } catch (Exception ignored) {
         // A file that cannot be read or parsed proves no call; the other analyzers report it.
       }
+    project.link();
   }
 
   record Call(
@@ -341,6 +347,13 @@ public final class BackendCallChains {
             : handler.attributes().getOrDefault("method", "execute");
     if (method.isBlank()) return List.of();
     var starts = type.get().declaration().getMethodsByName(method);
+    Type owner = type.get();
+    // A handler method the class inherits from a project class.
+    for (var parent : superclasses(type.get())) {
+      if (!starts.isEmpty()) break;
+      owner = parent;
+      starts = parent.declaration().getMethodsByName(method);
+    }
     // Overloads in a handler: the one the handler points at, when its line says so.
     if (starts.size() > 1 && handler.source() != null) {
       var at =
@@ -360,19 +373,21 @@ public final class BackendCallChains {
             continue;
           Node region = BackgroundJobs.taskBody(task);
           if (region == null) continue;
-          follow(type.get(), start, region, 1, calls, seen, new HashSet<>(), changes, written);
+          follow(
+              owner, type.get(), start, region, 1, calls, seen, new HashSet<>(), changes, written);
           return calls;
         }
       return calls;
     }
     for (var start : starts)
-      follow(type.get(), start, 1, calls, seen, new HashSet<>(), changes, written);
+      follow(owner, type.get(), start, 1, calls, seen, new HashSet<>(), changes, written);
     return calls;
   }
 
   /** Calls made by {@code method} (and the private helpers it calls in its own class). */
   private void follow(
       Type owner,
+      Type receiver,
       MethodDeclaration method,
       int depth,
       List<Call> calls,
@@ -381,12 +396,26 @@ public final class BackendCallChains {
       List<StateChange> changes,
       Set<String> written) {
     if (method.getBody().isEmpty()) return;
-    follow(owner, method, method.getBody().get(), depth, calls, seen, helpers, changes, written);
+    follow(
+        owner,
+        receiver,
+        method,
+        method.getBody().get(),
+        depth,
+        calls,
+        seen,
+        helpers,
+        changes,
+        written);
   }
 
-  /** Calls made by {@code region}, a part of {@code method}: its body, or a task inside it. */
+  /**
+   * Calls made by {@code region}, a part of {@code method}: its body, or a task inside it. {@code
+   * receiver} is the class of the object the method runs on, a subclass when it is inherited.
+   */
   private void follow(
       Type owner,
+      Type receiver,
       MethodDeclaration method,
       Node region,
       int depth,
@@ -404,42 +433,54 @@ public final class BackendCallChains {
     stateChanges(owner, method, region, depth - 1, from, changes, written);
     for (var call : region.findAll(MethodCallExpr.class)) {
       if (calls.size() >= MAX_CALLS) return;
-      // A call to the class's own method: its calls count as this method's.
-      if (call.getScope().isEmpty() || call.getScope().get() instanceof ThisExpr) {
-        for (var own : owner.declaration().getMethodsByName(call.getNameAsString()))
-          if (own.getParameters().size() == call.getArguments().size())
-            follow(owner, own, depth, calls, seen, helpers, changes, written);
+      // A call to the class's own method, or one it inherits: its calls count as this method's.
+      var scope = call.getScope().orElse(null);
+      if (scope == null || scope instanceof ThisExpr || scope instanceof SuperExpr) {
+        for (var own : project.own(call, receiver.qualified())) {
+          var declaring = byQualified.get(own.type());
+          if (declaring != null)
+            follow(
+                declaring, receiver, own.method(), depth, calls, seen, helpers, changes, written);
+        }
         continue;
       }
-      var field = fieldName(call);
-      if (field == null) continue;
-      var declared = fieldType(owner, field);
-      if (declared == null) continue;
-      var targets = bySimple.getOrDefault(declared, List.of());
-      if (targets.isEmpty()) continue; // a library type: not part of the project's backend
-      var line = call.getBegin().map(p -> p.line).orElse(1);
-      var source = new SourceLocation(owner.file(), line);
-      if (targets.size() > 1) {
+      var resolved = project.resolve(call);
+      if (resolved == null) continue; // a library's object, or a data object's own getter
+      var source = new SourceLocation(owner.file(), call.getBegin().map(p -> p.line).orElse(1));
+      if (resolved.lost() != null) {
         add(
             calls,
             seen,
             new Call(
                 depth,
                 from,
-                declared + "#" + call.getNameAsString(),
+                scope + "#" + call.getNameAsString(),
                 "CLASS",
                 null,
-                ResolutionStatus.AMBIGUOUS,
-                "專案中有 " + targets.size() + " 個同名類別",
+                ResolutionStatus.UNRESOLVED,
+                resolved.lost(),
                 source));
         continue;
       }
-      Type target = targets.get(0);
+      Type target = byQualified.get(resolved.type());
+      if (target == null) continue;
       String to = target.name() + "#" + call.getNameAsString();
       List<Type> implementations =
-          target.declaration().isInterface() ? implementations(target) : List.of(target);
+          target.declaration().isInterface()
+              ? resolved.implementations().stream()
+                  .map(byQualified::get)
+                  .filter(java.util.Objects::nonNull)
+                  .toList()
+              : List.of(target);
       String[] layer = layer(target, implementations);
-      if (target.declaration().isInterface() && implementations.size() > 1) {
+      if (resolved.methods().isEmpty() && implementations.size() > 1
+          || !target.declaration().isInterface()
+              && resolved.methods().isEmpty()
+              && resolved.implementations().size() > 1) {
+        var names =
+            resolved.implementations().stream()
+                .map(n -> n.substring(n.lastIndexOf('.') + 1))
+                .toList();
         add(
             calls,
             seen,
@@ -450,14 +491,16 @@ public final class BackendCallChains {
                 layer[0],
                 layer[1],
                 ResolutionStatus.AMBIGUOUS,
-                implementations.size() + " 個實作",
+                names.size()
+                    + " 個實作："
+                    + String.join("、", names.subList(0, Math.min(5, names.size())))
+                    + (names.size() > 5 ? "…" : ""),
                 source));
         continue;
       }
-      if (implementations.isEmpty()) {
+      if (implementations.isEmpty() && resolved.methods().isEmpty()) {
         // An interface the framework implements (a Spring Data repository, a MyBatis mapper): the
-        // call
-        // is proven, there is no project code behind it to follow.
+        // call is proven, there is no project code behind it to follow.
         add(
             calls,
             seen,
@@ -465,12 +508,7 @@ public final class BackendCallChains {
                 depth, from, to, layer[0], layer[1], ResolutionStatus.CONFIRMED, null, source));
         continue;
       }
-      Type body = implementations.get(0);
-      var callees =
-          body.declaration().getMethodsByName(call.getNameAsString()).stream()
-              .filter(m -> m.getParameters().size() == call.getArguments().size())
-              .toList();
-      if (callees.isEmpty()) {
+      if (resolved.methods().isEmpty()) {
         add(
             calls,
             seen,
@@ -481,11 +519,12 @@ public final class BackendCallChains {
                 layer[0],
                 layer[1],
                 ResolutionStatus.UNRESOLVED,
-                "找不到方法宣告(可能繼承自函式庫)",
+                "找不到方法宣告（可能繼承自函式庫）",
                 source));
         continue;
       }
-      boolean deeper = depth >= MAX_DEPTH && callees.stream().anyMatch(m -> callsProject(body, m));
+      boolean deeper =
+          depth >= MAX_DEPTH && resolved.methods().stream().anyMatch(m -> callsProject(m.method()));
       add(
           calls,
           seen,
@@ -496,11 +535,28 @@ public final class BackendCallChains {
               layer[0],
               layer[1],
               ResolutionStatus.CONFIRMED,
-              deeper ? "已達深度上限,之後的呼叫未追蹤" : null,
+              deeper ? "已達深度上限，之後的呼叫未追蹤" : null,
               source));
-      if (depth < STATE_DEPTH)
-        for (var callee : callees)
-          follow(body, callee, depth + 1, calls, seen, new HashSet<>(), changes, written);
+      if (depth < STATE_DEPTH) {
+        Type body =
+            target.declaration().isInterface() && implementations.size() == 1
+                ? implementations.get(0)
+                : target;
+        for (var callee : resolved.methods()) {
+          var declaring = byQualified.get(callee.type());
+          if (declaring != null)
+            follow(
+                declaring,
+                body,
+                callee.method(),
+                depth + 1,
+                calls,
+                seen,
+                new HashSet<>(),
+                changes,
+                written);
+        }
+      }
     }
   }
 
@@ -1037,46 +1093,31 @@ public final class BackendCallChains {
     if (seen.add(call.depth() + "\u0000" + call.from() + "\u0000" + call.to())) calls.add(call);
   }
 
-  /** {@code service.find()} or {@code this.service.find()}: the field name, otherwise null. */
-  private static String fieldName(MethodCallExpr call) {
-    var scope = call.getScope().get();
-    if (scope instanceof NameExpr name) return name.getNameAsString();
-    if (scope instanceof FieldAccessExpr access && access.getScope() instanceof ThisExpr)
-      return access.getNameAsString();
-    return null;
-  }
-
   /** The simple type name of a field declared in the class (not a local variable or parameter). */
-  private static String fieldType(Type owner, String field) {
-    for (FieldDeclaration declaration : owner.declaration().getFields())
-      for (var variable : declaration.getVariables())
-        if (variable.getNameAsString().equals(field)
-            && variable.getType() instanceof ClassOrInterfaceType type)
-          return type.getNameAsString();
+  private String fieldType(Type owner, String field) {
+    List<Type> classes = new ArrayList<>(List.of(owner));
+    classes.addAll(superclasses(owner));
+    for (var type : classes)
+      for (FieldDeclaration declaration : type.declaration().getFields())
+        for (var variable : declaration.getVariables())
+          if (variable.getNameAsString().equals(field)
+              && variable.getType() instanceof ClassOrInterfaceType found)
+            return found.getNameAsString();
     return null;
   }
 
-  private boolean callsProject(Type owner, MethodDeclaration method) {
-    if (method.getBody().isEmpty()) return false;
-    for (var call : method.getBody().get().findAll(MethodCallExpr.class)) {
-      if (call.getScope().isEmpty()) continue;
-      var field = fieldName(call);
-      var declared = field == null ? null : fieldType(owner, field);
-      if (declared != null && bySimple.containsKey(declared)) return true;
-    }
-    return false;
+  private boolean callsProject(MethodDeclaration method) {
+    return method.getBody().stream()
+        .flatMap(b -> b.findAll(MethodCallExpr.class).stream())
+        .anyMatch(c -> project.resolve(c) != null);
   }
 
-  /** Project classes that implement the interface (directly). */
-  private List<Type> implementations(Type type) {
-    List<Type> result = new ArrayList<>();
-    for (var list : bySimple.values())
-      for (var candidate : list)
-        if (!candidate.declaration().isInterface()
-            && candidate.declaration().getImplementedTypes().stream()
-                .anyMatch(t -> t.getNameAsString().equals(type.name()))) result.add(candidate);
-    result.sort((a, b) -> a.qualified().compareTo(b.qualified()));
-    return result;
+  /** The project classes a class inherits from, the nearest first. */
+  private List<Type> superclasses(Type type) {
+    return project.superclasses(type.qualified()).stream()
+        .map(byQualified::get)
+        .filter(java.util.Objects::nonNull)
+        .toList();
   }
 
   /** The layer and what says so: an annotation, an extended framework interface, or the name. */

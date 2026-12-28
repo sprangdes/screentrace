@@ -138,7 +138,8 @@ public final class ScreenTraceCli {
 
   private static int failForMissingTerminal() {
     System.err.println(
-        "尚未設定專案根目錄。可直接執行 `./bin/screentrace <專案路徑>` 分析單一專案，或在終端機執行 `./bin/screentrace config` 設定專案根目錄");
+        "尚未設定專案根目錄。可直接執行 `./bin/screentrace <專案路徑>` 分析單一專案，或在終端機執行 `./bin/screentrace config`"
+            + " 設定專案根目錄");
     return 2;
   }
 
@@ -698,6 +699,12 @@ public final class ScreenTraceCli {
 
   private static ApplicationGraph analyze(ProjectScanner.ProjectInventory inventory)
       throws IOException {
+    return io.screentrace.parser.backend.BackendResources.enrich(
+        analyzeFrameworks(inventory), inventory);
+  }
+
+  private static ApplicationGraph analyzeFrameworks(ProjectScanner.ProjectInventory inventory)
+      throws IOException {
     var unsupported = io.screentrace.adapter.struts.StrutsFrameworkDetector.unsupported(inventory);
     if (unsupported.isPresent())
       throw new UnsupportedFrameworkException(
@@ -887,7 +894,8 @@ public final class ScreenTraceCli {
 
     private static IllegalArgumentException usage() {
       return new IllegalArgumentException(
-          "Usage: screentrace <project-path> | screentrace [analyze|report] [project-name] | screentrace config");
+          "Usage: screentrace <project-path> | screentrace [analyze|report] [project-name] |"
+              + " screentrace config");
     }
   }
 

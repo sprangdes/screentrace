@@ -495,7 +495,11 @@ public record ApplicationGraph(
     FORM_MODEL,
     TEMPLATE_FRAGMENT,
     INTEGRATION,
-    SOURCE_ARTIFACT
+    SOURCE_ARTIFACT,
+    /** A table, view, procedure or sequence the source uses (ADR 0199). */
+    DATABASE_OBJECT,
+    /** A configured database connection, without its user name or password (ADR 0199). */
+    DATA_SOURCE
   }
 
   public enum EdgeType {
@@ -509,7 +513,9 @@ public record ApplicationGraph(
     FORWARDS_TO,
     CALLS,
     DECLARED_BY,
-    DEFINED_IN
+    DEFINED_IN,
+    /** A handler or a page reads or writes a database object (ADR 0199). */
+    ACCESSES
   }
 
   /** Legacy aggregate confidence retained for schema-1 clients. */
