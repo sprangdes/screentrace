@@ -44,6 +44,10 @@ export default function (file) {
   <bean id="auditDao" class="shop.AuditDao">
     <property name="insertSql" value="INSERT INTO AUDIT_LOG (ACTION, ACTOR, LOGGED_AT) VALUES (?, ?, SYSDATE)"/>
   </bean>
+  <security:http xmlns:security="http://www.springframework.org/schema/security">
+    <security:intercept-url pattern="/order/points" access="permitAll"/>
+    <security:intercept-url pattern="/order/**" access="isAuthenticated()"/>
+  </security:http>
 </beans>`,
   );
   file(
@@ -158,7 +162,7 @@ public class LegacyController extends partner.web.PartnerBaseController {
     'OrderForm',
     `import javax.validation.constraints.*;
 public class OrderForm {
-  @NotNull(message = "{order.name.required}") @Size(max = 60) private String receiver;
+  @NotNull(message = "{order.name.required}") @Size(max = OrderLimits.RECEIVER) private String receiver;
   @Min(value = 1, message = "{order.quantity.range}") @Max(value = 99, message = "{order.quantity.range}") private int quantity;
   @Pattern(regexp = "09[0-9]{8}", message = "{order.phone.pattern}") private String phone;
   private String note;
@@ -179,6 +183,7 @@ public class OrderForm {
   public String getStatus() { return status; } public void setStatus(String v) { status = v; }
 }`,
   );
+  java('OrderLimits', `public interface OrderLimits { int RECEIVER = 60; int APPROVABLE = 1_000_000; }`);
   java(
     'OrderStatus',
     `public final class OrderStatus {

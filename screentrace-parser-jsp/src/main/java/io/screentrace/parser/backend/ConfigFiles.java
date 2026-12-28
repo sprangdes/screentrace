@@ -86,7 +86,7 @@ final class ConfigFiles {
         .add(new Setting(key, value.trim(), new SourceLocation(file, line)));
   }
 
-  private static int line(String text, String key) {
+  static int line(String text, String key) {
     Matcher matcher =
         Pattern.compile(
                 "(?m)^[ \\t]*[\"']?"

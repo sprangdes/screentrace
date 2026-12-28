@@ -75,6 +75,9 @@ public final class BackendResources {
     result.lost(database, services);
     result.stateWrites(database);
     result.calculations(Calculations.read(project, flow));
+    var messages = MessageFiles.read(inventory);
+    var rules = ServerRules.read(project, flow, messages, xml);
+    result.rules(rules);
     if (!services.offered.isEmpty())
       result.note(
           "專案自己提供的 Web Service 不列入外部服務：" + String.join("、", services.offered), "OFFERED_SERVICE");
@@ -93,7 +96,7 @@ public final class BackendResources {
         graph.apiContracts(),
         graph.schemaVersion(),
         graph.behaviors(),
-        graph.validationRules());
+        new RuleTexts(project, flow, messages).complete(graph.validationRules()));
   }
 
   /** Text Spring XML puts into a bean's properties: SQL, table names, addresses. */
@@ -562,6 +565,47 @@ public final class BackendResources {
         byHandler.computeIfAbsent(path.from(), k -> new ArrayList<>()).add(item.json());
       }
     byHandler.forEach((id, rows) -> append(id, "calculations", rows));
+  }
+
+  /** What server code refuses, and who may call it, on each handler; URL rules on the endpoint. */
+  private void rules(ServerRules rules) {
+    rows(rules.checks).forEach((id, rows) -> append(id, "serverChecks", rows));
+    rows(rules.access).forEach((id, rows) -> append(id, "accessRules", rows));
+    for (var node : List.copyOf(nodes.values())) {
+      String path = node.attributes().get("path");
+      if (node.type() != NodeType.ENDPOINT || path == null) continue;
+      var rule = rules.rule(path, node.attributes().get("httpMethod"));
+      if (rule != null) append(node.id(), "accessRules", List.of(rule));
+    }
+  }
+
+  /** Each handler's rows, those of the methods it calls first in the order the calls go down. */
+  private Map<String, List<Map<String, Object>>> rows(List<ServerRules.Found> found) {
+    record Row(int depth, Map<String, Object> json) {}
+    Map<String, List<Row>> byHandler = new TreeMap<>();
+    for (var item : found)
+      for (var path : reach.to(item.member())) {
+        var node = nodes.get(path.from());
+        if (node == null || node.type() != NodeType.HANDLER) continue;
+        Map<String, Object> row = new LinkedHashMap<>(item.json());
+        row.put("resolution", path.resolution().name());
+        byHandler
+            .computeIfAbsent(path.from(), k -> new ArrayList<>())
+            .add(new Row(path.steps().size(), row));
+      }
+    Map<String, List<Map<String, Object>>> result = new TreeMap<>();
+    byHandler.forEach(
+        (id, rows) ->
+            result.put(
+                id,
+                rows.stream()
+                    .sorted(
+                        java.util.Comparator.comparingInt(Row::depth)
+                            .thenComparing(r -> order(r.json())))
+                    .map(Row::json)
+                    .distinct()
+                    .toList()));
+    return result;
   }
 
   private String owner(Node member) {

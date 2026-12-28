@@ -219,6 +219,8 @@ final class StrutsValidation {
                 identity.remove("definitionSource");
                 String stableKey = path + form.getAttribute("name") + property + kind + identity;
                 int occurrence = occurrences.merge(stableKey, 1, Integer::sum) - 1;
+                // What fills {0}, {1} … in the message; not part of the rule's identity.
+                attrs.putAll(messageArguments(state, field, kind));
                 String id =
                     StableGraphIds.validation(
                         path,
@@ -249,6 +251,34 @@ final class StrutsValidation {
               new SourceLocation(relative(state, file), 1),
               "VALIDATION_UNRESOLVED");
         }
+  }
+
+  /** {@code <arg0 key="…"/>} and {@code <arg position="0" key="…"/>}, by the number they fill. */
+  private static Map<String, String> messageArguments(State state, Element field, String kind) {
+    Map<String, String> result = new TreeMap<>();
+    for (String tag : List.of("arg", "arg0", "arg1", "arg2", "arg3")) {
+      int next = 0;
+      for (Element argument : StrutsSources.elements(field, tag)) {
+        String rule = argument.getAttribute("name"), key = argument.getAttribute("key");
+        if (!rule.isBlank() && !rule.equals(kind) || key.isBlank()) continue;
+        String position =
+            tag.length() > 3
+                ? tag.substring(3)
+                : argument.getAttribute("position").isBlank()
+                    ? String.valueOf(next)
+                    : argument.getAttribute("position").trim();
+        next++;
+        Set<String> texts = state.messages.getOrDefault(key, Set.of());
+        String value =
+            argument.getAttribute("resource").equals("false")
+                ? key.replaceAll("^\\$\\{var:(\\w+)}$", "{$1}")
+                : texts.size() == 1 ? texts.iterator().next() : null;
+        // An argument named for the rule wins over the one for every rule.
+        if (value != null && (!rule.isBlank() || !result.containsKey(position)))
+          result.put(position, value);
+      }
+    }
+    return result;
   }
 
   static void parseActionForms(State state) {

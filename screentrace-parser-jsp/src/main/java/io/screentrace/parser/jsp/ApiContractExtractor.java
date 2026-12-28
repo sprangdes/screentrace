@@ -27,6 +27,9 @@ import java.util.Set;
 public class ApiContractExtractor {
   private final Map<String, List<Dto>> dtoByName = new HashMap<>();
 
+  /** Validation groups of the fields a class declares as required, by source and name. */
+  private final Map<String, List<String>> requiredIn = new HashMap<>();
+
   public ApiContractExtractor(Path root, List<Path> javaFiles) {
     for (Path file : javaFiles) index(root, file);
   }
@@ -48,9 +51,15 @@ public class ApiContractExtractor {
           annotation == null ? parameter.getNameAsString() : annotationValue(annotation, "value");
       if (name == null && annotation != null) name = annotationValue(annotation, "name");
       if (name == null || name.isBlank()) name = parameter.getNameAsString();
-      boolean required =
-          annotation != null && !"false".equals(annotationValue(annotation, "required"));
       String type = parameter.getType().asString();
+      // Spring asks for a parameter unless the mapping says otherwise; a form object is never
+      // missing, whatever the page sends (ADR 0202).
+      boolean required =
+          annotation != null
+              && !annotation.getName().getIdentifier().equals("ModelAttribute")
+              && !"false".equals(annotationValue(annotation, "required"))
+              && annotationValue(annotation, "defaultValue") == null
+              && !type.matches("(?:java\\.util\\.)?Optional<.*");
       SourceLocation fieldSource =
           new SourceLocation(
               source.file(), parameter.getBegin().map(p -> p.line).orElse(source.line()));
@@ -58,7 +67,9 @@ public class ApiContractExtractor {
           new Field(name, type, location, required, fieldSource, Confidence.CONFIRMED));
       if ("BODY".equals(location) || annotation == null) {
         bodyType = type;
-        requestFields.addAll(dtoFields(qualified(type, method), location, annotation != null));
+        List<String> groups = validated(parameter.getAnnotations());
+        for (Field field : dtoFields(qualified(type, method), location, true))
+          requestFields.add(groups != null && checked(field, groups) ? field : optional(field));
       }
     }
     String responseType = responseBodyType(method.getType().asString());
@@ -86,6 +97,47 @@ public class ApiContractExtractor {
             : Confidence.CONFIRMED);
   }
 
+  /** The groups a parameter is validated with, empty for all, or null when it is not validated. */
+  private static List<String> validated(List<AnnotationExpr> annotations) {
+    for (var annotation : annotations) {
+      String name = annotation.getName().getIdentifier();
+      if (name.equals("Valid")) return List.of();
+      if (!name.equals("Validated")) continue;
+      return annotation.findAll(com.github.javaparser.ast.expr.ClassExpr.class).stream()
+          .map(c -> simpleType(c.getTypeAsString()))
+          .toList();
+    }
+    return null;
+  }
+
+  private boolean checked(Field field, List<String> groups) {
+    var own = requiredIn.get(field.source() + "|" + field.name());
+    return own != null
+        && (own.isEmpty() ? groups.isEmpty() : own.stream().anyMatch(groups::contains));
+  }
+
+  private static Field optional(Field field) {
+    return new Field(
+        field.name(), field.type(), field.location(), false, field.source(), field.confidence());
+  }
+
+  /**
+   * Remembers a field the class says must be filled in, with the validation groups it belongs to.
+   * Only that makes a field of a form or a body required; its type alone does not.
+   */
+  private void require(Field field, List<AnnotationExpr> annotations) {
+    for (var annotation : annotations)
+      if (annotation.getName().getIdentifier().matches("NotNull|NotBlank|NotEmpty")) {
+        List<String> groups = new ArrayList<>();
+        if (annotation instanceof NormalAnnotationExpr normal)
+          for (var pair : normal.getPairs())
+            if (pair.getNameAsString().equals("groups"))
+              for (var group : pair.findAll(com.github.javaparser.ast.expr.ClassExpr.class))
+                groups.add(simpleType(group.getTypeAsString()));
+        requiredIn.put(field.source() + "|" + field.name(), groups);
+      }
+  }
+
   private void index(Path root, Path file) {
     try {
       String relative = root.relativize(file).toString().replace('\\', '/');
@@ -97,12 +149,14 @@ public class ApiContractExtractor {
         for (var declaration : type.getFields())
           if (!declaration.isStatic())
             for (VariableDeclarator variable : declaration.getVariables()) {
-              fields.add(
+              Field field =
                   field(
                       variable.getNameAsString(),
                       variable.getType(),
                       relative,
-                      variable.getBegin().map(p -> p.line).orElse(1)));
+                      variable.getBegin().map(p -> p.line).orElse(1));
+              fields.add(field);
+              require(field, declaration.getAnnotations());
             }
         for (var method : type.getMethods())
           if (method.getParameters().isEmpty()
@@ -118,6 +172,9 @@ public class ApiContractExtractor {
                       method.getType(),
                       relative,
                       method.getBegin().map(p -> p.line).orElse(1)));
+            fields.stream()
+                .filter(f -> f.name().equals(name))
+                .forEach(f -> require(f, method.getAnnotations()));
           }
         String parent =
             type.getExtendedTypes().isEmpty()
@@ -129,16 +186,17 @@ public class ApiContractExtractor {
             new Dto(fields, parent));
       }
       for (RecordDeclaration type : unit.findAll(RecordDeclaration.class)) {
-        List<Field> fields =
-            type.getParameters().stream()
-                .map(
-                    parameter ->
-                        field(
-                            parameter.getNameAsString(),
-                            parameter.getType(),
-                            relative,
-                            parameter.getBegin().map(p -> p.line).orElse(1)))
-                .toList();
+        List<Field> fields = new ArrayList<>();
+        for (var parameter : type.getParameters()) {
+          Field field =
+              field(
+                  parameter.getNameAsString(),
+                  parameter.getType(),
+                  relative,
+                  parameter.getBegin().map(p -> p.line).orElse(1));
+          fields.add(field);
+          require(field, parameter.getAnnotations());
+        }
         register(
             type.getNameAsString(),
             type.getFullyQualifiedName().orElse(type.getNameAsString()),

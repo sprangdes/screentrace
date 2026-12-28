@@ -23,10 +23,35 @@ export default function (file) {
   <form-beans><form-bean name="claimForm" type="claims.web.ClaimForm"/></form-beans>
   <action-mappings>
     <action path="/claim/list" type="claims.web.ClaimListAction"><forward name="success" path="/WEB-INF/jsp/list.jsp"/></action>
-    <action path="/claim/save" type="claims.web.ClaimSaveAction" name="claimForm" input="/WEB-INF/jsp/edit.jsp"><forward name="success" path="/WEB-INF/jsp/list.jsp"/></action>
+    <action path="/claim/save" type="claims.web.ClaimSaveAction" name="claimForm" roles="adjuster,manager" validate="true" input="/WEB-INF/jsp/edit.jsp"><forward name="success" path="/WEB-INF/jsp/list.jsp"/></action>
     <action path="/claim/edit" forward="/WEB-INF/jsp/edit.jsp"/>
   </action-mappings>
+  <message-resources parameter="ApplicationResources"/>
+  <plug-in className="org.apache.struts.validator.ValidatorPlugIn">
+    <set-property property="pathnames" value="/WEB-INF/validator-rules.xml,/WEB-INF/validation.xml"/>
+  </plug-in>
 </struts-config>`,
+  );
+  file(
+    'src/ApplicationResources.properties',
+    'errors.required={0}必須填寫\nerrors.maxlength={0}不可超過 {1} 個字\nclaim.no=案件編號\nclaim.closed=案件已結案，不可修改\n',
+  );
+  file(
+    'WebContent/WEB-INF/validator-rules.xml',
+    `<form-validation><global>
+  <validator name="required" classname="org.apache.struts.validator.FieldChecks" method="validateRequired" msg="errors.required"/>
+  <validator name="maxlength" classname="org.apache.struts.validator.FieldChecks" method="validateMaxLength" msg="errors.maxlength"/>
+</global></form-validation>`,
+  );
+  file(
+    'WebContent/WEB-INF/validation.xml',
+    `<form-validation><formset><form name="claimForm">
+  <field property="claimNo" depends="required,maxlength">
+    <arg position="0" key="claim.no"/>
+    <arg position="1" name="maxlength" key="@{var:maxlength}" resource="false"/>
+    <var><var-name>maxlength</var-name><var-value>12</var-value></var>
+  </field>
+</form></formset></form-validation>`,
   );
   file(
     'WebContent/WEB-INF/jsp/list.jsp',
@@ -73,6 +98,12 @@ public class ClaimSaveAction extends Action {
   private claims.dao.ClaimDao dao = new claims.dao.ClaimDao();
   public ActionForward execute(ActionMapping mapping, ActionForm form, HttpServletRequest request, HttpServletResponse response) throws Exception {
     ClaimForm claim = (ClaimForm) form;
+    if (dao.closed(claim.getClaimNo()) && !request.isUserInRole("manager")) {
+      ActionErrors errors = new ActionErrors();
+      errors.add("claimNo", new ActionMessage("claim.closed"));
+      saveErrors(request, errors);
+      return mapping.getInputForward();
+    }
     dao.save(claim.getClaimNo(), claim.getAmount());
     dao.close(claim.getClaimNo());
     new claims.dao.HistoryDao().add(claim.getClaimNo());
@@ -115,6 +146,12 @@ public class ClaimDao {
   }
   public void save(String claimNo, String amount) throws Exception {
     Db.run("update claim set claim_amt = ?, update_time = sysdate where claim_no = ?", new Object[] { amount, claimNo });
+  }
+  public boolean closed(String claimNo) throws Exception {
+    PreparedStatement ps = Db.open().prepareStatement("select status from claim where claim_no = ?");
+    ps.setString(1, claimNo);
+    ResultSet rs = ps.executeQuery();
+    return rs.next() && "C".equals(rs.getString("status"));
   }
   public void close(String claimNo) throws Exception {
     CallableStatement cs = Db.open().prepareCall("{ ? = call PKG_CLAIM.CLOSE_CLAIM(?) }");
