@@ -1,4 +1,5 @@
 import { Graph, Node, Source } from '../contracts';
+import { databaseObjects } from './backend';
 
 /** One proven write of an enum value, as the Java analysis attached it to a handler (ADR 0160). */
 export interface StateChange {
@@ -38,12 +39,22 @@ export interface StateValue {
   words?: { text: string; source?: Source }[];
   writers: StateWriter[];
 }
+/** A state a SQL file sets itself: a value, or the column it is copied from. */
+export interface StateScript {
+  value?: string;
+  copied?: string;
+  how: string;
+  source?: Source;
+}
 export interface StateType {
   name: string;
   fields: string[];
   values: StateValue[];
   /** Writes whose value the analysis could not determine. */
   unresolved: StateWriter[];
+  /** What the project's SQL files write, and the column's defaults, for a state kept in a table. */
+  scripts: StateScript[];
+  defaults: { value: string; source?: Source }[];
 }
 
 /** State changes a handler makes; anything malformed is left out, never guessed at. */
@@ -107,7 +118,15 @@ export function stateTypes(graph: Graph): StateType[] {
     for (const change of stateChanges(handler)) {
       let type = types.get(change.enum);
       if (!type) {
-        type = { name: change.enum, fields: [], values: [], unresolved: [], byValue: new Map() };
+        type = {
+          name: change.enum,
+          fields: [],
+          values: [],
+          unresolved: [],
+          scripts: [],
+          defaults: [],
+          byValue: new Map(),
+        };
         types.set(change.enum, type);
       }
       for (const value of change.values || [])
@@ -138,12 +157,29 @@ export function stateTypes(graph: Graph): StateType[] {
         );
       entry.writers.push(writer);
     }
+  for (const object of databaseObjects(graph)) {
+    for (const column of object.columns) {
+      const type = types.get(`${object.name}.${column.name}`);
+      if (type) type.defaults = column.defaults || [];
+    }
+    for (const { column, ...script } of object.stateScripts) {
+      const type = types.get(`${object.name}.${column}`);
+      if (!type) continue;
+      type.scripts.push(script);
+      if (script.value === undefined || type.byValue.has(script.value)) continue;
+      const entry: StateValue = { value: script.value, writers: [] };
+      type.byValue.set(script.value, entry);
+      type.values.push(entry);
+    }
+  }
   return [...types.values()]
     .map((type) => ({
       name: type.name,
       fields: type.fields.sort(order),
       values: type.values,
       unresolved: type.unresolved,
+      scripts: type.scripts,
+      defaults: type.defaults,
     }))
     .sort((a, b) => order(a.name, b.name));
 }

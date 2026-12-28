@@ -26,6 +26,9 @@ final class DatabaseModel {
 
   record TypeFact(String type, Basis basis, SourceLocation source) {}
 
+  /** A column's DEFAULT; {@code literal} when it is a fixed text or number. */
+  record Default(String value, boolean literal, SourceLocation source) {}
+
   static final class ColumnInfo {
     final String name;
     final List<TypeFact> types = new ArrayList<>();
@@ -36,6 +39,9 @@ final class DatabaseModel {
     Boolean nullable;
     String comment;
     String property;
+
+    /** What a row gets when an INSERT leaves the column out; scripts may disagree. */
+    final List<Default> defaults = new ArrayList<>();
 
     /** Set only by a guess: which of several tables owns the column. */
     boolean inferred = true;
@@ -120,6 +126,7 @@ final class DatabaseModel {
       String value,
       String expression,
       List<String> before,
+      boolean created,
       boolean beforePartial,
       String reason,
       List<String> values,
@@ -128,6 +135,24 @@ final class DatabaseModel {
       SourceLocation source) {}
 
   final List<StateWrite> stateWrites = new ArrayList<>();
+
+  /** A statement of a SQL file that writes rows; a trigger's also has what sets it off. */
+  record Script(String text, Trigger trigger, SourceLocation source) {}
+
+  record Trigger(String name, List<String> events, String schema, String table) {}
+
+  final List<Script> scripts = new ArrayList<>();
+
+  /** A state a SQL file sets: a value, or a column it is copied from. */
+  record ScriptWrite(
+      TableInfo table,
+      String column,
+      String value,
+      String copied,
+      String how,
+      SourceLocation source) {}
+
+  final List<ScriptWrite> scriptWrites = new ArrayList<>();
 
   final Map<String, TableInfo> tables = new TreeMap<>();
   final List<DataSource> dataSources = new ArrayList<>();
@@ -184,6 +209,8 @@ final class DatabaseModel {
         merged.key |= column.key;
         if (merged.nullable == null) merged.nullable = column.nullable;
         if (merged.comment == null) merged.comment = column.comment;
+        for (var value : column.defaults)
+          if (!merged.defaults.contains(value)) merged.defaults.add(value);
         if (merged.property == null) merged.property = column.property;
         merged.inferred &= column.inferred;
       }

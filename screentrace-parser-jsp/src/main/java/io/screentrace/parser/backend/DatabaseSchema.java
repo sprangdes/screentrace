@@ -55,6 +55,12 @@ final class DatabaseSchema {
   /** Statements each member runs, for matching the columns it reads back and the values it sets. */
   private final Map<Node, List<Ran>> ran = new IdentityHashMap<>();
 
+  /** An INSERT that names its columns: those left out take their default. */
+  private record Insert(
+      TableInfo table, Set<String> written, Node member, String in, SourceLocation source) {}
+
+  private final List<Insert> inserts = new ArrayList<>();
+
   private record Ran(Effect effect, SqlText.Statement statement, List<TableInfo> tables) {}
 
   private DatabaseSchema(
@@ -99,6 +105,8 @@ final class DatabaseSchema {
     schema.settings();
     schema.remainingLiterals();
     schema.model.joinUnqualified();
+    schema.scripts();
+    schema.defaults();
     schema.placeColumns();
     schema.connect();
     return schema.model;
@@ -196,6 +204,8 @@ final class DatabaseSchema {
   private void stateWrites(Effect effect, Used used, Usage usage) {
     var statement = used.statement();
     if (!statement.verb.matches("UPDATE|INSERT|MERGE")) return;
+    boolean created = statement.verb.equals("INSERT");
+    if (created && !statement.dynamic) inserts(effect, used, usage);
     for (var column : statement.columns) {
       if (!column.role().equals("WRITE")
           || column.table() < 0
@@ -223,6 +233,7 @@ final class DatabaseSchema {
                     ? null
                     : item.value().readable().replaceAll("^\\{(.*)}$", "$1"),
                 before,
+                created,
                 false,
                 null,
                 List.of(),
@@ -230,6 +241,114 @@ final class DatabaseSchema {
                 label(effect.member()),
                 usage.source));
     }
+  }
+
+  private void inserts(Effect effect, Used used, Usage usage) {
+    var written = new HashSet<String>();
+    int target = -1;
+    for (var column : used.statement().columns)
+      if (column.role().equals("WRITE") && column.table() >= 0) {
+        target = column.table();
+        if (!"DEFAULT".equalsIgnoreCase(used.statement().copied.get(column)))
+          written.add(column.name().toUpperCase(Locale.ROOT));
+      }
+    if (target < 0 || used.tables().get(target) == null) return;
+    inserts.add(
+        new Insert(
+            used.tables().get(target),
+            written,
+            effect.member(),
+            label(effect.member()),
+            usage.source));
+  }
+
+  /** A state column an INSERT leaves out starts with the default its definition gives (0207). */
+  private void defaults() {
+    for (var insert : inserts) {
+      var table = model.current(insert.table());
+      for (var column : table.columns.values()) {
+        if (!STATE_COLUMN.matcher(column.name).matches()
+            || insert.written().contains(column.name.toUpperCase(Locale.ROOT))) continue;
+        for (var value : column.defaults)
+          if (value.literal())
+            model.stateWrites.add(
+                new DatabaseModel.StateWrite(
+                    table,
+                    column.name,
+                    value.value(),
+                    null,
+                    List.of(),
+                    true,
+                    false,
+                    "INSERT 沒有寫這個欄位，採用建表檔的預設值（" + place(value.source()) + "）",
+                    List.of(),
+                    insert.member(),
+                    insert.in(),
+                    insert.source()));
+      }
+    }
+  }
+
+  private static String place(SourceLocation source) {
+    return source.file().replaceFirst(".*/", "") + ":" + source.line();
+  }
+
+  /** States that SQL files set themselves: data they load or move, and what triggers write. */
+  private void scripts() {
+    for (var script : model.scripts) {
+      var trigger = script.trigger();
+      var statement = SqlText.parse(script.text(), false);
+      if (!statement.valid() || !statement.verb.matches("INSERT|UPDATE")) continue;
+      for (var column : statement.columns) {
+        if (!column.role().equals("WRITE")
+            || column.table() < 0
+            || !STATE_COLUMN.matcher(column.name()).matches()) continue;
+        var named = statement.tables.get(column.table());
+        var table = known(named.schema(), named.name());
+        String value = statement.literals.get(column), copied = statement.copied.get(column);
+        if (copied != null && copied.matches("(?i)null|default|sys\\w*|current_\\w+"))
+          copied = null;
+        if (table == null || value == null && copied == null) continue;
+        if (copied != null && !copied.contains(".") && statement.tables.size() == 2)
+          copied = statement.tables.get(1 - column.table()).name() + "." + copied;
+        model.scriptWrites.add(
+            new DatabaseModel.ScriptWrite(
+                table,
+                column.name(),
+                value,
+                copied,
+                trigger == null ? statement.verb : "觸發程序 " + trigger.name(),
+                script.source()));
+        if (trigger == null || value == null) continue;
+        // Whoever makes the change that sets the trigger off makes this write too.
+        var watched = known(trigger.schema(), trigger.table());
+        if (watched == null) continue;
+        for (var usage : List.copyOf(watched.usages))
+          if (usage.member != null && usage.access.stream().anyMatch(trigger.events()::contains))
+            model.stateWrites.add(
+                new DatabaseModel.StateWrite(
+                    table,
+                    column.name(),
+                    value,
+                    null,
+                    List.of(),
+                    statement.verb.equals("INSERT"),
+                    false,
+                    "由觸發程序 " + trigger.name() + " 寫入（" + place(script.source()) + "）",
+                    List.of(),
+                    usage.member,
+                    usage.in,
+                    usage.source));
+      }
+    }
+  }
+
+  /** A table already found; a script's data does not bring in new ones. */
+  private TableInfo known(String schema, String name) {
+    var found = model.tables.get(TableInfo.key(schema, name));
+    if (found != null) return found;
+    var named = model.tables.values().stream().filter(t -> t.name.equalsIgnoreCase(name)).toList();
+    return named.size() == 1 ? named.get(0) : null;
   }
 
   /** The values a variable can bring, each with the value the row must have had (ADR 0206). */
@@ -262,6 +381,7 @@ final class DatabaseSchema {
               write.value(),
               write.value() == null ? expression(value(effect, position(statement, column))) : null,
               prior,
+              statement.verb.equals("INSERT"),
               write.beforePartial(),
               write.reason(),
               write.values(),

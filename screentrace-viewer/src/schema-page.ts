@@ -245,6 +245,8 @@ export function schemaPage(index: Index, options: SchemaPageOptions): HTMLElemen
           element('span', `Java 以 ${java.join('、')} 存取`, 'muted'),
         );
       } else type.append(element('span', '無法確定', 'message-unknown'));
+      for (const value of new Set((column.defaults || []).map((d) => d.value)))
+        type.append(element('span', `預設 ${value || "''"}`, 'muted'));
       about.append(
         element('span', column.comment || (column.property ? '' : '—')),
         ...(column.property ? [element('code', column.property)] : []),

@@ -13,7 +13,7 @@ import { decisionSwitch, decisionLabel } from './review-ui';
 import { componentLabelsForScreen, kindNames } from './labels';
 import { callerKind, Caller } from './usage';
 import { Index } from './map';
-import { Node, Evidence } from './contracts';
+import { Evidence, Node, Source } from './contracts';
 import { element } from './text';
 import { rolePartition, roleTint } from './personas';
 import { proportionBar } from './proportion';
@@ -698,6 +698,12 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     return line;
   };
 
+  const fileLine = (what: string, source?: Source) => {
+    const line = element('div', undefined, 'state-writer');
+    line.append(element('span', what, 'muted'));
+    if (source?.file) line.append(element('code', `${source.file}:${source.line}`, 'api-source'));
+    return line;
+  };
   const renderState = (type: StateType) => {
     const id = `state:${type.name}`,
       inner = element('div', undefined, 'api-detail-inner');
@@ -767,7 +773,12 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
         words.dataset.stateWords = value.value;
         box.append(words);
       }
+      const scripts = type.scripts.filter((s) => s.value === value.value),
+        defaults = type.defaults.filter((d) => d.value === value.value);
+      for (const script of scripts) box.append(fileLine(`SQL 檔的 ${script.how}`, script.source));
       if (!value.writers.length)
+        for (const item of defaults) box.append(fileLine('資料表的預設值', item.source));
+      if (!value.writers.length && !scripts.length && !defaults.length)
         box.append(element('p', '原始碼中找不到設成這個值的地方。', 'muted'));
       for (const writer of value.writers) box.append(writerLine(writer));
       inner.append(box);

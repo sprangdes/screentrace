@@ -2,8 +2,9 @@
  * A made-up equipment rental site on Spring MVC: a member applies in two steps, staff review the
  * request. It holds what misleads a reader when read too simply: staff may open what a member's own
  * session also opens, page scripts call the server through a shared helper, an integration test
- * calls the site itself, the review status comes from a parameter, and one form is checked in
- * groups.
+ * calls the site itself, the review status comes from a parameter, one form is checked in groups,
+ * a button calls an API from a form whose own address depends on a condition, and a new repair's
+ * status comes from the table definition and a trigger.
  */
 export default function (file) {
   const java = (name, text) =>
@@ -328,6 +329,63 @@ public class NoticeService {
 }`,
   );
 
+  // ---- repairs: one page to add and to edit, and a status the program never writes at first
+  java(
+    'RepairController',
+    `import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Controller;
+import org.springframework.ui.Model;
+import org.springframework.web.bind.annotation.*;
+@Controller
+@RequestMapping("/repairs")
+public class RepairController {
+  @Autowired private RepairDao repairDao;
+  @GetMapping("/new") public String create(Model model) { model.addAttribute("creating", true); return "repairEdit"; }
+  @GetMapping("/{id}/edit") public String edit(@PathVariable("id") long id, Model model) { model.addAttribute("creating", false); return "repairEdit"; }
+  @GetMapping("/check") @ResponseBody public String check(@RequestParam("serial") String serial) { return repairDao.exists(serial) ? "used" : "free"; }
+  @PostMapping("/create") public String save(@RequestParam("serial") String serial) { repairDao.insert(serial); return "redirect:/repairs/new"; }
+  @PostMapping("/update") public String update(@RequestParam("id") long id) { repairDao.finish(id); return "redirect:/repairs/new"; }
+}`,
+  );
+  java(
+    'RepairDao',
+    `import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+@Repository
+public class RepairDao {
+  @Autowired private JdbcTemplate jdbcTemplate;
+  public boolean exists(String serial) { return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM repairs WHERE serial = ?", Integer.class, serial) > 0; }
+  public void insert(String serial) { jdbcTemplate.update("INSERT INTO repairs (serial) VALUES (?)", serial); }
+  public void finish(long id) { jdbcTemplate.update("UPDATE repairs SET status = 'REPAIRED' WHERE id = ? AND status = 'REPORTED'", id); }
+}`,
+  );
+  file(
+    'database/001-repairs.sql',
+    `CREATE TABLE repairs (
+  id INT PRIMARY KEY,
+  serial VARCHAR(20) NOT NULL,
+  priority INT DEFAULT 3 COMMENT 'default 9 before 2020',
+  door_password VARCHAR(20) DEFAULT 'hidden-default',
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+`,
+  );
+  file(
+    'database/002-status.sql',
+    `ALTER TABLE repairs ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'REPORTED';
+CREATE TABLE repair_events (id INT PRIMARY KEY, repair_id INT, status VARCHAR(20));
+-- what was there before
+INSERT INTO repair_events (repair_id, status) SELECT id, status FROM repairs;
+UPDATE repairs SET status = 'ARCHIVED' WHERE created_at < '2020-01-01';
+CREATE TRIGGER repairs_reported AFTER INSERT ON repairs FOR EACH ROW
+BEGIN
+  INSERT INTO repair_events (repair_id, status) VALUES (NEW.id, 'REPORTED');
+END;
+CREATE TABLE after_trigger (id INT);
+`,
+  );
+
   // ---- other servers
   java(
     'SmsClient',
@@ -573,6 +631,23 @@ public class SiteIT {
       'detail',
       "window.contextPath = '@{pageContext.request.contextPath}';",
     ),
+  );
+  jsp(
+    'repairEdit',
+    page(
+      `<c:url var="saveUrl" value="@{creating ? '/repairs/create' : '/repairs/update'}"/><h1>報修</h1>
+<form method="post" action="@{saveUrl}"><input id="serial" name="serial"><c:if test="@{creating}"><button type="button" onclick="checkSerial()">檢查序號</button></c:if><button type="submit">存檔</button></form>`,
+      'repair',
+      "var contextPath = '@{pageContext.request.contextPath}';",
+    ),
+  );
+  file(
+    'src/main/webapp/js/repair.js',
+    `function checkSerial() {
+  var serial = $.trim($('#serial').val());
+  $.getJSON(contextPath + '/repairs/check', { serial: serial }, function (result) { $('#serialMessage').text(result); });
+}
+`,
   );
   file(
     'src/main/webapp/js/common.js',

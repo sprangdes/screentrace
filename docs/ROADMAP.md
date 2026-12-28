@@ -702,5 +702,6 @@
 ## R123 實際專案的回饋
 
 - WP206：角色判斷分四種作用、狀態列出可能值與原狀態、排除測試程式、同一支 API 只出現一次、檢核依群組掛到 API、補充訊息格式。見 [ADR 0206](adr/0206-facts-that-misled-readers.md)。
+- WP207：欄位預設值與 SQL 檔設定的狀態，表單內按鈕自己的呼叫。見 [ADR 0207](adr/0207-column-defaults-and-form-buttons.md)。
 - 測試：第三個自製範例 `spring-rentals`，刻意不設定 context path。
-- 未完成：修正後尚未再以實際專案驗證。
+- WP206 已以實際專案驗證；WP207 尚未。

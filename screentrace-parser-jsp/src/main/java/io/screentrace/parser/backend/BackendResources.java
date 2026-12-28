@@ -69,7 +69,7 @@ public final class BackendResources {
     var services = ExternalServices.read(inventory, project, config, xml, calls, effects);
     var result = new BackendResources(graph, project, reach);
     database.dataSources.forEach(result::dataSource);
-    database.tables.values().forEach(result::table);
+    database.tables.values().forEach(t -> result.table(t, database));
     result.unresolved(database.unresolved);
     services.operations.values().forEach(result::operation);
     result.lost(database, services);
@@ -136,7 +136,7 @@ public final class BackendResources {
         DATABASE_PARSER);
   }
 
-  private void table(TableInfo table) {
+  private void table(TableInfo table, DatabaseModel database) {
     Map<String, String> attributes = new TreeMap<>();
     attributes.put("kind", table.kind);
     put(attributes, "schema", table.schema);
@@ -151,6 +151,24 @@ public final class BackendResources {
         attributes,
         "definitions",
         table.definitions.stream().map(BackendResources::place).toList());
+    putList(
+        attributes,
+        "stateScripts",
+        database.scriptWrites.stream()
+            .filter(w -> w.table() == table)
+            .map(
+                w -> {
+                  Map<String, Object> row = new LinkedHashMap<>();
+                  row.put("column", column(table, w.column()));
+                  if (w.value() != null) row.put("value", w.value());
+                  else row.put("copied", w.copied());
+                  row.put("how", w.how());
+                  row.put("source", place(w.source()));
+                  return row;
+                })
+            .distinct()
+            .limit(200)
+            .toList());
     putList(attributes, "columns", table.columns.values().stream().map(this::column).toList());
     putList(
         attributes,
@@ -196,6 +214,18 @@ public final class BackendResources {
     row.put("name", column.name);
     if (column.key) row.put("key", true);
     if (column.nullable != null) row.put("nullable", column.nullable);
+    if (!column.defaults.isEmpty())
+      row.put(
+          "defaults",
+          column.defaults.stream()
+              .map(
+                  d -> {
+                    Map<String, Object> value = new LinkedHashMap<>();
+                    value.put("value", d.value());
+                    value.put("source", place(d.source()));
+                    return value;
+                  })
+              .toList());
     if (column.comment != null) row.put("comment", column.comment);
     if (column.property != null) row.put("property", column.property);
     // The strongest statement first; what the code only shows as a Java type is not a column type.
@@ -550,9 +580,10 @@ public final class BackendResources {
             all.isEmpty()
                 ? values.getOrDefault(name(database, write), new java.util.TreeSet<>())
                 : all);
-        row.put("field", write.column());
+        row.put("field", column(database.current(write.table()), write.column()));
         if (write.value() != null) row.put("value", write.value());
         if (!write.before().isEmpty()) row.put("from", write.before());
+        if (write.created()) row.put("fromCreated", true);
         if (write.beforePartial()) row.put("fromPartial", true);
         row.put(
             "resolution",
@@ -572,7 +603,14 @@ public final class BackendResources {
   }
 
   private static String name(DatabaseModel database, DatabaseModel.StateWrite write) {
-    return database.current(write.table()).label() + "." + write.column();
+    var table = database.current(write.table());
+    return table.label() + "." + column(table, write.column());
+  }
+
+  /** The column's name as first found, however a statement spells its case. */
+  private static String column(TableInfo table, String name) {
+    var column = table.columns.get(name.toUpperCase(java.util.Locale.ROOT));
+    return column == null ? name : column.name;
   }
 
   /** Methods that compute an amount, on each handler whose code runs them. */

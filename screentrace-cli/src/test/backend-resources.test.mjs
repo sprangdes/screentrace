@@ -365,9 +365,10 @@ test('one API stays one however pages spell the context path', () => {
     apis = graph.nodes.filter((n) => n.type === 'ENDPOINT').map((n) => n.name);
   assert.equal(new Set(apis).size, apis.length);
   assert.ok(!apis.some((name) => /contextPath|\$\{|<%/.test(name)), apis.join('\n'));
-  assert.equal(apis.length, 9);
+  assert.equal(apis.length, 14);
   const used = new Set(graph.relationships.filter((e) => /^(CALLS|TRIGGERS)$/.test(e.type)).map((e) => e.to));
-  for (const name of ['/ajax/models', '/rentals/price', '/staff/files/{id}/delete'])
+  // The last is called by a button of a form that posts to one of two addresses.
+  for (const name of ['/ajax/models', '/rentals/price', '/staff/files/{id}/delete', '/repairs/check'])
     assert.ok(
       graph.nodes.some((n) => n.type === 'ENDPOINT' && n.name.includes(name) && used.has(n.id)),
       name,
@@ -440,6 +441,43 @@ test('a state written from a variable lists its values and what came before', as
   ]);
   const files = await md.deliveryFiles(payload(graph), review(graph, 'KEEP'), at);
   assert.doesNotMatch(files.find((f) => f.path === 'states.md').text, /UNRESOLVED/);
+});
+
+test('a state the program leaves to the database is traced to its definition', async () => {
+  const { graph } = plain,
+    changes = (handler) =>
+      list(named(graph, 'HANDLER', handler), 'stateChanges').map((c) => [
+        c.enum,
+        c.fromCreated ? 'new' : (c.from || []).join(),
+        c.value,
+        c.resolution,
+        /[^（]*\.sql:\d+/.exec(c.reason || '')?.[0],
+      ]);
+  assert.deepEqual(changes('RepairController.save()'), [
+    ['repair_events.status', 'new', 'REPORTED', 'INFERRED', '002-status.sql:8'],
+    ['repairs.status', 'new', 'REPORTED', 'INFERRED', '002-status.sql:1'],
+  ]);
+  assert.deepEqual(changes('RepairController.update()'), [
+    ['repairs.status', 'REPORTED', 'REPAIRED', 'CONFIRMED', undefined],
+  ]);
+  const columns = list(named(graph, 'DATABASE_OBJECT', 'repairs'), 'columns'),
+    defaults = (name) =>
+      (columns.find((c) => c.name === name).defaults || []).map((d) => d.value);
+  assert.deepEqual(defaults('status'), ['REPORTED']);
+  assert.deepEqual(defaults('priority'), ['3']);
+  assert.deepEqual(defaults('created_at'), ['CURRENT_TIMESTAMP']);
+  assert.deepEqual(defaults('serial'), []);
+  assert.doesNotMatch(plain.text, /hidden-default/);
+  // The END of a trigger does not swallow what follows it.
+  named(graph, 'DATABASE_OBJECT', 'after_trigger');
+  const states = (await md.deliveryFiles(payload(graph), review(graph, 'KEEP'), at)).find(
+      (f) => f.path === 'states.md',
+    ).text,
+    row = (start) => states.split('\n').filter((l) => l.startsWith(start)).join('\n');
+  assert.match(row('| `repairs.status` | `ARCHIVED`'), /SQL 檔 `UPDATE` `002-status\.sql:5`/);
+  assert.match(row('| `repair_events.status` | 複製自'), /`repairs\.status`.*002-status\.sql:4/);
+  // What nothing sets is still said to be so.
+  assert.match(row('| `review_events.status` | `CANCELLED`'), /原始碼中找不到/);
 });
 
 test('checks run by validation group, and refer to their condition', async () => {

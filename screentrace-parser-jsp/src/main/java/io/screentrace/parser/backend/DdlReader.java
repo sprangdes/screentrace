@@ -13,8 +13,8 @@ import java.util.regex.Pattern;
 
 /**
  * Reads the table definitions in a {@code .sql} or {@code .ddl} file: CREATE TABLE, ALTER TABLE
- * ADD, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDURE and COMMENT ON. Data in INSERT statements is
- * not read.
+ * ADD, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDURE and COMMENT ON. Statements that write rows,
+ * alone or in a trigger, are kept aside: only the states they set are looked at later.
  */
 final class DdlReader {
   private static final String NAME =
@@ -34,6 +34,30 @@ final class DdlReader {
   private static final Pattern ALTER =
       Pattern.compile(
           "(?is)^alter\\s+table\\s+(?:only\\s+)?(?:if\\s+exists\\s+)?" + NAME + "\\s+add\\s+(.*)$");
+  private static final Pattern ALTER_COLUMN =
+      Pattern.compile(
+          "(?is)^alter\\s+table\\s+(?:only\\s+)?(?:if\\s+exists\\s+)?"
+              + NAME
+              + "\\s+(?:alter|modify)\\s+(?:column\\s+)?\\(?\\s*"
+              + "([\\w$#]+|\"[^\"]+\"|`[^`]+`|\\[[^\\]]+])\\s+(.*)$");
+  private static final Pattern DEFAULT_FOR =
+      Pattern.compile(
+          "(?is)^(?:constraint\\s+\\S+\\s+)?default\\s+(.*?)\\s+for\\s+(\\S+)(?:\\s+with\\s+values)?$");
+  private static final Pattern DEFAULT =
+      Pattern.compile(
+          "(?is)\\bdefault\\s+(?:on\\s+null\\s+)?(\\(*\\s*(?:N?'(?:[^']|'')*'|[-+]?[\\w.$]+(?:\\s*\\([^()]*\\))?))");
+  private static final Pattern TRIGGER =
+      Pattern.compile(
+          "(?is)^create\\s+(?:or\\s+(?:replace|alter)\\s+)?(?:definer\\s*=\\s*\\S+\\s+)?trigger\\s+"
+              + "(?:if\\s+not\\s+exists\\s+)?"
+              + NAME
+              + "\\s+(?:before|after|instead\\s+of|for)\\s+((?:insert|update|delete)\\b.*?)\\s+on\\s+"
+              + NAME
+              + "(.*)$");
+  private static final Pattern WRITES =
+      Pattern.compile("(?is)\\b(insert\\s+into|update\\s+(?!of\\b|on\\b)[\\w\"`\\[])");
+  private static final int MAX_SCRIPT = 100_000;
+  private static final int MAX_SCRIPTS = 5_000;
   private static final Pattern COMMENT =
       Pattern.compile("(?is)^comment\\s+on\\s+(table|column)\\s+" + NAME + "\\s+is\\s+N?'(.*)'$");
   private static final Pattern REFERENCES =
@@ -42,8 +66,36 @@ final class DdlReader {
   private DdlReader() {}
 
   static void read(String text, String file, DatabaseModel model) {
+    DatabaseModel.Trigger open = null;
     for (var statement : statements(text)) {
       String sql = statement.text();
+      Matcher trigger = TRIGGER.matcher(sql);
+      if (trigger.matches()) {
+        String[] name = name(trigger.group(3));
+        var fired =
+            new DatabaseModel.Trigger(
+                name(trigger.group(1))[1],
+                Pattern.compile("(?i)insert|update|delete")
+                    .matcher(trigger.group(2))
+                    .results()
+                    .map(r -> r.group().toUpperCase(Locale.ROOT))
+                    .toList(),
+                name[0],
+                name[1]);
+        script(statement, trigger.start(4), fired, file, model);
+        // Its body goes on to the END that closes it.
+        open = trigger.group(4).matches("(?is).*\\bbegin\\b.*") ? fired : null;
+        continue;
+      }
+      if (open != null) {
+        if (sql.matches("(?is)^end\\b(?!\\s+(if|loop|case|while)\\b).*")) open = null;
+        else script(statement, 0, open, file, model);
+        continue;
+      }
+      if (sql.matches("(?is)^(insert\\s+into|update)\\b.*")) {
+        script(statement, 0, null, file, model);
+        continue;
+      }
       Matcher matcher = TABLE.matcher(sql);
       if (matcher.matches()) {
         table(matcher, statement, file, model);
@@ -74,6 +126,15 @@ final class DdlReader {
               model);
         continue;
       }
+      matcher = ALTER_COLUMN.matcher(sql);
+      if (matcher.matches()) {
+        String[] name = name(matcher.group(1));
+        defaults(
+            model.table(name[0], name[1]).column(unquoted(matcher.group(2))),
+            matcher.group(3),
+            new SourceLocation(file, statement.line()));
+        continue;
+      }
       matcher = COMMENT.matcher(sql);
       if (matcher.matches()) {
         String comment = matcher.group(3).replace("''", "'");
@@ -90,6 +151,35 @@ final class DdlReader {
         }
       }
     }
+  }
+
+  private static void script(
+      Piece statement, int from, DatabaseModel.Trigger trigger, String file, DatabaseModel model) {
+    String text = statement.text();
+    if (text.length() > MAX_SCRIPT || model.scripts.size() >= MAX_SCRIPTS) return;
+    Matcher write = WRITES.matcher(text);
+    if (!write.find(from)) return;
+    int line = (int) text.substring(0, write.start()).chars().filter(c -> c == '\n').count();
+    model.scripts.add(
+        new DatabaseModel.Script(
+            text.substring(write.start()),
+            trigger,
+            new SourceLocation(file, statement.line() + line)));
+  }
+
+  /** The DEFAULT of a column definition; one of a secret is not kept. */
+  private static void defaults(
+      DatabaseModel.ColumnInfo column, String definition, SourceLocation source) {
+    String bare = definition.replaceAll("(?is)\\bcomment\\s+'(?:[^']|'')*'", " ");
+    Matcher matcher = DEFAULT.matcher(bare);
+    if (!matcher.find()) return;
+    String value = matcher.group(1).replaceFirst("^[(\\s]+", "").strip();
+    if (value.equalsIgnoreCase("null") || value.length() > 80) return;
+    boolean text = value.matches("(?s)N?'.*'"), number = value.matches("[-+]?\\d+(\\.\\d+)?");
+    if (text) value = value.substring(value.indexOf('\'') + 1, value.length() - 1);
+    if (Secrets.named(column.name)) value = Secrets.HIDDEN;
+    var found = new DatabaseModel.Default(value.replace("''", "'").strip(), text || number, source);
+    if (!column.defaults.contains(found)) column.defaults.add(found);
   }
 
   private static void table(Matcher matcher, Piece statement, String file, DatabaseModel model) {
@@ -123,6 +213,11 @@ final class DdlReader {
       String text, SourceLocation source, TableInfo table, DatabaseModel model) {
     String item = text.strip();
     if (item.isEmpty()) return;
+    Matcher named = DEFAULT_FOR.matcher(item);
+    if (named.matches()) {
+      defaults(table.column(unquoted(named.group(2))), "default " + named.group(1), source);
+      return;
+    }
     String constraint = item.replaceFirst("(?is)^constraint\\s+\\S+\\s+", "");
     Matcher key = Pattern.compile("(?is)^primary\\s+key[^(]*\\(([^)]*)\\).*").matcher(constraint);
     if (key.matches()) {
@@ -165,6 +260,7 @@ final class DdlReader {
     if (rest.matches("(?is).*\\bprimary\\s+key\\b.*")) info.key = true;
     if (rest.matches("(?is).*\\bnot\\s+null\\b.*")) info.nullable = false;
     else if (info.nullable == null && !info.key) info.nullable = true;
+    defaults(info, rest, source);
     Matcher comment = Pattern.compile("(?is)\\bcomment\\s+'((?:[^']|'')*)'").matcher(rest);
     if (comment.find()) info.comment = comment.group(1).replace("''", "'");
     if (REFERENCES.matcher(rest).find())

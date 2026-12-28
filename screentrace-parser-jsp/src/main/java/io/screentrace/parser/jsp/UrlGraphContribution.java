@@ -81,7 +81,14 @@ public final class UrlGraphContribution {
           .contains(b.type())) continue;
       var trigger = nodes.get(b.triggerId());
       if (trigger == null) continue;
-      if ("true".equals(trigger.attributes().get("strutsInheritedFormAction"))
+      // A request of the component's own script is still open, whatever its form's action is.
+      var called = b.targetId() == null ? null : nodes.get(b.targetId());
+      boolean openRequest =
+          b.type() == BehaviorType.CALL_API
+              && called != null
+              && "javascript-request".equals(called.attributes().get("origin"));
+      if (!openRequest
+          && "true".equals(trigger.attributes().get("strutsInheritedFormAction"))
           && !trigger.attributes().containsKey("requestAlternatives")) continue;
       boolean strutsRouteAlreadyProven =
           edges.from(b.triggerId()).stream()
@@ -93,9 +100,10 @@ public final class UrlGraphContribution {
                       endpoint.type() == NodeType.ENDPOINT
                           && "ACTION".equals(endpoint.attributes().get("category"))
                           && "PROVEN".equals(endpoint.attributes().get("servletMappingStatus")));
-      if (strutsRouteAlreadyProven) continue;
+      if (strutsRouteAlreadyProven && !openRequest) continue;
       String raw = null, method = null;
-      boolean dynamicMethod = false;
+      // What a script on the component requests itself, not the action of the form it stands in.
+      boolean dynamicMethod = false, scripted = b.type() == BehaviorType.CALL_API;
       SourceLocation source =
           b.evidence().isEmpty() ? trigger.source() : b.evidence().get(0).source();
       if (b.type() == BehaviorType.CALL_API
@@ -114,6 +122,7 @@ public final class UrlGraphContribution {
               method = item.path("method").isNull() ? null : item.path("method").asText();
               if (b.type() == BehaviorType.NAVIGATE) method = "GET";
               dynamicMethod = method == null;
+              scripted |= raw != null;
               source = e.source();
               break;
             }
@@ -185,7 +194,8 @@ public final class UrlGraphContribution {
                       e ->
                           Set.of("JspUrlVariableResolver", "JspConditionalUrl")
                               .contains(e.parser()));
-      if (trigger.attributes().containsKey("requestAlternatives")
+      if (!scripted
+          && trigger.attributes().containsKey("requestAlternatives")
           && trigger.evidence().stream()
               .anyMatch(e -> e.parser().equals("ConditionalUrlTargets"))) {
         Set<String> candidates = new TreeSet<>();

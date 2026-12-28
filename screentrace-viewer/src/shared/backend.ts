@@ -74,6 +74,8 @@ export interface TableColumn {
   name: string;
   key?: boolean;
   nullable?: boolean;
+  /** What a row gets when an INSERT leaves the column out. */
+  defaults?: { value: string; source?: Source }[];
   comment?: string;
   property?: string;
   types: ColumnType[];
@@ -119,6 +121,8 @@ export interface DatabaseObject {
   columns: TableColumn[];
   relations: TableRelation[];
   usages: TableUsage[];
+  /** States the project's SQL files set in this table. */
+  stateScripts: { column: string; value?: string; copied?: string; how: string; source?: Source }[];
 }
 export interface DataSource {
   node: Node;
@@ -291,6 +295,9 @@ export function databaseObjects(graph: Graph): DatabaseObject[] {
             name: text(c.name),
             key: c.key === true || undefined,
             nullable: typeof c.nullable === 'boolean' ? c.nullable : undefined,
+            defaults: list(c.defaults)
+              .filter((d) => typeof d.value === 'string')
+              .map((d) => ({ value: text(d.value), source: place(d.source) })),
             comment: optional(c.comment),
             property: optional(c.property),
             types: list(c.types)
@@ -302,6 +309,15 @@ export function databaseObjects(graph: Graph): DatabaseObject[] {
             sources: list(c.sources)
               .map(place)
               .filter((s): s is Source => !!s),
+          })),
+        stateScripts: rows(a.stateScripts)
+          .filter((s) => typeof s.column === 'string')
+          .map((s) => ({
+            column: text(s.column),
+            value: optional(s.value),
+            copied: optional(s.copied),
+            how: text(s.how),
+            source: place(s.source),
           })),
         relations: rows(a.relations)
           .filter((r) => typeof r.table === 'string')

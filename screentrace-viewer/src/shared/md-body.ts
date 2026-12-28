@@ -51,7 +51,15 @@ import {
   screenInherited,
 } from './review';
 import { AccessRule, accessRules, serverChecks } from './rules';
-import { priorText, StateChange, stateChanges, stateName, stateTypes, StateWriter } from './states';
+import {
+  priorText,
+  StateChange,
+  StateScript,
+  stateChanges,
+  stateName,
+  stateTypes,
+  StateWriter,
+} from './states';
 
 /** The deepest backend call the analysis follows from a handler (ADR 0156). */
 export const BACKEND_CALL_DEPTH = 4;
@@ -1633,6 +1641,7 @@ export class MdBody {
         ...w.endpoints.map((e) => this.ref(e.id)),
         ...(w.endpoints.length ? [] : [this.ref(w.handler.id)]),
       ]);
+    const script = (s: StateScript) => `SQL 檔 ${code(s.how, s.source)} ${this.at(s.source)}`;
     return table(
       ['狀態', '值', '由誰設定'],
       types.flatMap((type) => {
@@ -1641,8 +1650,19 @@ export class MdBody {
           ...type.values.map((v) => [
             name,
             code(v.label ? `${v.value} ${v.label}` : v.value),
-            v.writers.length ? joined(v.writers.map(who)) : '原始碼中找不到設成這個值的地方',
+            joined([
+              ...v.writers.map(who),
+              ...type.scripts.filter((s) => s.value === v.value).map(script),
+              ...(v.writers.length
+                ? []
+                : type.defaults
+                    .filter((d) => d.value === v.value)
+                    .map((d) => `資料表預設值 ${this.at(d.source)}`)),
+            ]) || '原始碼中找不到設成這個值的地方',
           ]),
+          ...type.scripts
+            .filter((s) => s.copied)
+            .map((s) => [name, `複製自 ${code(s.copied)}`, script(s)]),
           ...(type.unresolved.length
             ? [[name, '`UNRESOLVED`(值由變數決定)', joined(type.unresolved.map(who))]]
             : []),
@@ -1804,7 +1824,7 @@ export class MdBody {
     if (o.columns.length)
       out.push(
         compact(
-          ['欄位', '型別', '鍵', '可空', '說明', 'Java 屬性', '依據', '來源'],
+          ['欄位', '型別', '鍵', '可空', '預設值', '說明', 'Java 屬性', '依據', '來源'],
           o.columns.map((c) => {
             const type = columnType(c),
               java = javaTypes(c);
@@ -1817,6 +1837,9 @@ export class MdBody {
                   : '—',
               c.key ? '主鍵' : '',
               c.nullable === undefined ? '' : c.nullable ? '是' : '否',
+              joined(
+                [...new Set((c.defaults || []).map((d) => d.value))].map((v) => code(v || "''")),
+              ),
               c.comment ? code(c.comment) : '',
               c.property ? code(c.property) : '',
               joined(c.bases.map((b) => basisLabels[b] || code(b))) + (c.inferred ? '(推論)' : ''),

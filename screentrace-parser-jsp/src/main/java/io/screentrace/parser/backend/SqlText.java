@@ -46,11 +46,14 @@ final class SqlText {
     /** The {@code :name} or {@code #{name}} of a parameter that has one, by its position. */
     final Map<Integer, String> parameterNames = new LinkedHashMap<>();
 
-    /** Literals written to a column, or compared with it by {@code =}. */
     /** Parameters a column must equal, or be one of, for the row to match. */
     final java.util.Set<Integer> equal = new java.util.TreeSet<>();
 
+    /** Literals written to a column, or compared with it by {@code =}. */
     final Map<Column, String> literals = new LinkedHashMap<>();
+
+    /** Columns an INSERT fills with a column of its query or of a trigger's row, as written. */
+    final Map<Column, String> copied = new LinkedHashMap<>();
 
     /** Names the select list gives its results: result name to column. */
     final Map<String, Column> results = new LinkedHashMap<>();
@@ -744,11 +747,38 @@ final class SqlText {
             if (parameterAt.containsKey(k))
               out.parameters.put(parameterAt.get(k), columns.get(item));
           subquery(j, null);
-        } else sequence(j);
+        } else if (!sequence(j) && item < columns.size()) copied(j, end, columns.get(item));
       }
       return;
     }
+    if (at(i).is("SELECT")) selected(i + 1, to, columns);
     if (i < to) statementPart(i, to);
+  }
+
+  /** What each item of {@code INSERT INTO t (...) SELECT ...} gives the column at its place. */
+  private void selected(int from, int to, List<Column> columns) {
+    int item = 0;
+    for (int j = from; j < to && !at(j).is("FROM") && item < columns.size(); j = next(j)) {
+      boolean first = j == from || at(j - 1).symbol(",");
+      int after = next(j);
+      boolean alone =
+          after >= to || at(after).symbol(",") || at(after).is("FROM") || at(after).is("AS");
+      if (at(j).symbol(",")) item++;
+      else if (first && alone && parameterAt.containsKey(j))
+        out.parameters.put(parameterAt.get(j), columns.get(item));
+      else if (first && alone && literal(j)) out.literals.put(columns.get(item), unquoted(j));
+      else if (first) copied(j, to, columns.get(item));
+    }
+  }
+
+  private void copied(int i, int to, Column column) {
+    int from = at(i).symbol(":") ? i + 1 : i;
+    if (!at(from).name() || at(from).dynamic()) return;
+    var chain = chain(from, to);
+    if (chain == null || at(chain.end()).symbol("(")) return;
+    var end = at(chain.end());
+    if (chain.end() < to && !end.symbol(",") && !end.symbol(")") && !end.is("FROM")) return;
+    out.copied.putIfAbsent(column, String.join(".", chain.names()));
   }
 
   /** A query that follows INSERT INTO. */
