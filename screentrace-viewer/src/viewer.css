@@ -1225,7 +1225,7 @@ body[data-presenting=true] .review-preview .prototype-trail-here{color:#e6e9ef}
 .topbar h1{font-size:17px;font-weight:700;letter-spacing:-.01em;line-height:1}
 .topbar #application{margin-left:-6px;font-size:13px;color:#5a6070;line-height:1}
 .page-tabs{gap:2px;padding:3px;background:#f0f2f5;border-radius:8px}
-.page-tab{height:32px;padding:0 14px;border-radius:6px;font-size:13px;font-weight:400;color:#3b4150;line-height:1;box-shadow:none}
+.page-tab{height:32px;padding:0 14px;white-space:nowrap;border-radius:6px;font-size:13px;font-weight:400;color:#3b4150;line-height:1;box-shadow:none}
 .page-tab:hover{background:#e6e9ee;color:#151821}
 .page-tab[aria-current=page]{background:white;color:#151821;font-weight:600;box-shadow:0 1px 2px rgba(20,24,33,.08)}
 .topbar-actions{gap:16px}

@@ -11,6 +11,7 @@ import {
   TableUsage,
   UnfollowedCall,
 } from './shared/backend';
+import { AccessRule, ServerCheck } from './shared/rules';
 
 /** Where the buttons of these views lead. */
 export interface BackendLinks {
@@ -271,6 +272,54 @@ export const serviceDetail = (
   for (const usage of service.usages) usages.append(usageLine(usage, startersOf, links));
   inner.append(usages);
   return inner;
+};
+
+/** Who may use the API, by the project's own rules (ADR 0202). */
+export const accessSection = (rules: AccessRule[]) => {
+  const box = card('角色與權限');
+  box.dataset.apiSection = 'access';
+  for (const rule of rules) {
+    const line = element('div', undefined, 'state-writer');
+    line.append(
+      element('code', rule.rule),
+      element(
+        'span',
+        rule.basis === 'URL'
+          ? `網址規則 ${rule.path || ''}`
+          : `${rule.basis === 'CODE' ? '程式判斷' : '標註'}在 ${rule.in || ''}`,
+        'muted',
+      ),
+      ...(rule.resolution === 'CONFIRMED' ? [] : [resolutionTag(rule.resolution)]),
+      sourceCode(rule.source),
+    );
+    box.append(line);
+  }
+  return box;
+};
+
+/** What the server refuses, under which condition, and what it says then (ADR 0202). */
+export const checksSection = (checks: ServerCheck[]) => {
+  const box = card(`伺服器端檢查 · ${checks.length} 個`);
+  box.dataset.apiSection = 'server-checks';
+  box.append(element('p', '條件成立時，程式不會繼續往下做。', 'muted'));
+  for (const check of checks) {
+    const line = element('div', undefined, 'usage-line'),
+      head = element('div', undefined, 'usage-head');
+    head.append(
+      element('strong', check.message || check.messageKey || check.type || '拒絕', 'usage-in'),
+      ...(check.resolution === 'CONFIRMED' ? [] : [resolutionTag(check.resolution)]),
+      sourceCode(check.source),
+    );
+    line.append(head);
+    const row = element('p', undefined, 'usage-columns');
+    row.append(
+      element('span', '條件', 'muted'),
+      element('code', check.when.join(' 且 ') || '無法確定'),
+    );
+    line.append(row, element('p', `在 ${check.in}`, 'muted'));
+    box.append(line);
+  }
+  return box;
 };
 
 /** Calls the analysis could not follow: what is listed above them may be incomplete. */

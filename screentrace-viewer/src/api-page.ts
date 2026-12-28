@@ -30,10 +30,13 @@ import {
   starters,
   unfollowedCalls,
 } from './shared/backend';
+import { accessRules, serverChecks } from './shared/rules';
 import {
   accessBadge,
+  accessSection,
   BackendLinks,
   calculationsSection,
+  checksSection,
   serviceDetail,
   unfollowedSection,
 } from './backend-view';
@@ -576,9 +579,13 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     screen: (id) => options.onCaller(id),
   };
   /** The tables and other systems a handler's code reaches, with what it does to each. */
-  const backendSections = (handlers: Node[]) => {
+  const backendSections = (handlers: Node[], endpoint?: Node) => {
     const ids = new Set(handlers.map((h) => h.id)),
-      result: HTMLElement[] = [];
+      result: HTMLElement[] = [],
+      access = [...(endpoint ? accessRules(endpoint) : []), ...handlers.flatMap(accessRules)],
+      checks = handlers.flatMap(serverChecks);
+    if (access.length) result.push(accessSection(access));
+    if (checks.length) result.push(checksSection(checks));
     const usedServices = services.filter((s) =>
       s.usages.some((u) => u.from.some((f) => ids.has(f.id))),
     );
@@ -1520,7 +1527,7 @@ export function apiPage(index: Index, state: ReviewState, options: ApiPageOption
     }
     const changed = changesSection(record.handlers);
     if (changed) inner.append(changed);
-    inner.append(...backendSections(record.handlers));
+    inner.append(...backendSections(record.handlers, record.node));
     detail.append(inner);
     detail.scrollTop = 0;
   };
