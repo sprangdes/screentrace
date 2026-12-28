@@ -2086,6 +2086,9 @@ try {
       return;
     }
     if (listMode === 'features' && !current) {
+      // Deciding on a feature draws the overview again: it stays where the person was reading.
+      const scrollers = ['.feature-map', '.fo-side'],
+        offsets = scrollers.map((selector) => main.querySelector(selector)?.scrollTop || 0);
       main.replaceChildren(
         featureMap(index, featureList, reviewState, {
           open: (id) => openScreen(id),
@@ -2101,6 +2104,10 @@ try {
         }),
       );
       mountLayoutSwitch();
+      scrollers.forEach((selector, at) => {
+        const scroller = main.querySelector(selector);
+        if (scroller) scroller.scrollTop = offsets[at];
+      });
       view = undefined;
       frame = undefined;
       viewer = undefined;
