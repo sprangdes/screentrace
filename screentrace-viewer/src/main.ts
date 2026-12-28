@@ -19,7 +19,9 @@ import { indexGraph, searchScreens } from './map';
 import { canvas, CanvasTransform, CanvasView } from './canvas';
 import { prototypeViewer } from './prototype';
 import { PrototypeHistory } from './prototype-history';
-import { apiPage } from './api-page';
+import { apiEndpoints, apiPage } from './api-page';
+import { callSources } from './usage';
+import { schemaPage } from './schema-page';
 import { screenPanel, PanelTab, showPanelTab } from './screen-panel';
 import { reviewStage, RailState, Stage } from './review-stage';
 import { featureMap } from './feature-map';
@@ -209,7 +211,7 @@ try {
   let reviewState = initial.state;
 
   // ---- view state
-  let page: 'screens' | 'api' | 'personas' = 'screens',
+  let page: 'screens' | 'api' | 'schema' | 'personas' = 'screens',
     current: string | undefined,
     filter: Filter = 'ALL',
     // The overview layout shown when no screen is open: the free map or the features (依角色步驟 is its own page).
@@ -220,6 +222,7 @@ try {
     fieldsOpen = false,
     highlightComponent: string | undefined,
     selectedApi: string | undefined,
+    selectedTable: string | undefined,
     personaId: string | undefined,
     panelTab: PanelTab = 'buttons',
     lastOverview: 'screens' | 'personas' = 'screens',
@@ -246,17 +249,21 @@ try {
   document.querySelector<HTMLElement>('#application')!.title = graph.application.name;
   const tabs = element('nav', undefined, 'page-tabs');
   tabs.setAttribute('aria-label', '主要分頁');
-  // Three places to work (ADR 0189): the overview in its layouts, the review of one screen, and the APIs.
+  // Four places to work (ADR 0189, 0199): the overview in its layouts, the review of one screen, the APIs and the
+  // database.
   const overviewTab = element('button', undefined, 'page-tab'),
     reviewTab = element('button', undefined, 'page-tab'),
-    apiTab = element('button', undefined, 'page-tab');
+    apiTab = element('button', undefined, 'page-tab'),
+    schemaTab = element('button', undefined, 'page-tab');
   overviewTab.append(element('span', '流程總覽'));
   reviewTab.append(element('span', '審查'));
   apiTab.append(element('span', 'API'));
+  schemaTab.append(element('span', 'Schema'));
   overviewTab.dataset.page = 'overview';
   reviewTab.dataset.page = 'review';
   apiTab.dataset.page = 'api';
-  tabs.append(overviewTab, reviewTab, apiTab);
+  schemaTab.dataset.page = 'schema';
+  tabs.append(overviewTab, reviewTab, apiTab, schemaTab);
   const actions = element('div', undefined, 'topbar-actions');
   const progress = element('details', undefined, 'progress-menu'),
     progressSummary = element('summary', undefined, 'progress-button'),
@@ -2018,7 +2025,8 @@ try {
     shell.dataset.page = page;
     const zoomed = page === 'screens' && !!current;
     // The top bar shows the layouts on an overview and the review's progress, file and delivery on the review.
-    header.dataset.view = page === 'api' ? 'api' : zoomed ? 'review' : 'overview';
+    header.dataset.view =
+      page === 'api' || page === 'schema' ? 'api' : zoomed ? 'review' : 'overview';
     shell.dataset.review = String(zoomed);
     if (!zoomed) detailsCollapsed = false;
     syncList();
@@ -2029,6 +2037,7 @@ try {
     );
     reviewTab.setAttribute('aria-current', page === 'screens' && current ? 'page' : 'false');
     apiTab.setAttribute('aria-current', page === 'api' ? 'page' : 'false');
+    schemaTab.setAttribute('aria-current', page === 'schema' ? 'page' : 'false');
     if (page === 'personas' || (page === 'screens' && !current))
       lastOverview = page === 'personas' ? 'personas' : 'screens';
     renderProgress();
@@ -2054,6 +2063,26 @@ try {
       simulation = undefined;
       return;
     }
+    if (page === 'schema') {
+      main.replaceChildren(
+        schemaPage(index, {
+          selected: selectedTable,
+          onSelect: (id) => {
+            selectedTable = id;
+          },
+          links: {
+            api: (id) => showEndpoint(id),
+            service: (id) => showApi(id),
+            screen: (id) => openScreen(id),
+          },
+        }),
+      );
+      view = undefined;
+      frame = undefined;
+      viewer = undefined;
+      simulation = undefined;
+      return;
+    }
     if (page === 'api') {
       const apis = apiPage(index, reviewState, {
         selected: selectedApi,
@@ -2061,6 +2090,8 @@ try {
           selectedApi = id;
         },
         onCaller: (screenId, componentId) => openScreen(screenId, { component: componentId }),
+        onEndpoint: (id) => showEndpoint(id),
+        onTable: (id) => showSchema(id),
         setApi: decide.api,
         setNote: note.api,
         commitNote: note.commit,
@@ -2237,6 +2268,37 @@ try {
     current = undefined;
     render();
   };
+  /** An API or a job on the API page; a screen's own URL at the button that calls it, or the screen it shows. */
+  const showEndpoint = (id: string) => {
+    const node = index.nodes.get(id);
+    if (node?.type !== 'ENDPOINT' || apiEndpoints(index).some((n) => n.id === id)) {
+      showApi(id);
+      return;
+    }
+    const caller = callSources(graph).get(id)?.[0];
+    if (caller) {
+      openScreen(caller.screenId, { component: caller.componentId });
+      return;
+    }
+    const handlers = (graph.relationships || [])
+        .filter((e) => e.type === 'HANDLED_BY' && e.from === id)
+        .map((e) => e.to),
+      shown = (graph.relationships || []).find(
+        (e) =>
+          (handlers.includes(e.from) || e.from === id) &&
+          ['RENDERS', 'FORWARDS_TO'].includes(e.type) &&
+          index.nodes.get(e.to)?.type === 'SCREEN',
+      );
+    if (shown) openScreen(shown.to);
+    else showApi(id);
+  };
+  const showSchema = (id?: string) => {
+    setPresenting(false);
+    page = 'schema';
+    if (id) selectedTable = id;
+    current = undefined;
+    render();
+  };
   // The overview returns to the layout last shown; the review returns to the screen last open, or the next undecided one.
   overviewTab.onclick = () => {
     if (page === 'personas' || (page === 'screens' && !current)) return;
@@ -2253,6 +2315,7 @@ try {
     if (id) openScreen(id);
   };
   apiTab.onclick = () => showApi();
+  schemaTab.onclick = () => showSchema();
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   const applySearch = () => renderSidebar();
   search.oninput = () => {

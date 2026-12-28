@@ -74,6 +74,10 @@ const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export const stateLabel = (value: string, label?: string) =>
   label ? `${label}（${value}）` : value;
 
+/** The state's type and field; a column's type already ends with the column, so it is said once. */
+export const stateName = (type: string, field: string, separator = '.') =>
+  type.endsWith(`.${field}`) || type === field ? type : `${type}${separator}${field}`;
+
 const strings = (value: unknown): string[] | undefined =>
   Array.isArray(value) && value.every((v) => typeof v === 'string') ? value : undefined;
 
