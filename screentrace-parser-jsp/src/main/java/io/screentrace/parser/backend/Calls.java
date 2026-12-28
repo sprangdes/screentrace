@@ -74,6 +74,11 @@ final class Calls {
     final List<Built> json = new ArrayList<>();
     final List<Built> built = new ArrayList<>();
 
+    /** Entries put into maps, by the map's variable, and the map this method sends as its body. */
+    final List<Built> mapped = new ArrayList<>();
+
+    String bodyMap;
+
     /** Which object was put inside which: owner variable, child variable. */
     final List<String[]> inside = new ArrayList<>();
 
@@ -117,10 +122,17 @@ final class Calls {
   /** A value and the method that decides it: a constant may be passed through several calls. */
   record Given(Node member, TextValue value) {}
 
+  /**
+   * A name read inside a small helper that is told the name: {@code text(element, "brand")}. {@code
+   * from} is the parameter that is read, or -1.
+   */
+  private record ToldRead(Node member, TextValue name, boolean attribute, String type, int from) {}
+
   /** A call on a value of a project type, for generated service clients and repositories. */
   record TypedCall(Node member, MethodCallExpr call, TypeInfo type) {}
 
   private static final int MAX_THROUGH = 4;
+  private static final int MAX_TOLD = 20_000;
 
   private final JavaProject project;
   private final TextFlow flow;
@@ -132,9 +144,27 @@ final class Calls {
   /** String literals some reported SQL starts at: they need no second look. */
   private final Set<String> usedSql = new java.util.HashSet<>();
 
+  private final List<ToldRead> toldReads = new ArrayList<>();
+  private final Answers answers;
+
   private Calls(JavaProject project, TextFlow flow) {
     this.project = project;
     this.flow = flow;
+    this.answers =
+        new Answers(
+            project,
+            this::constant,
+            call ->
+                flow.targets(call).stream()
+                    .map(JavaProject.MethodRef::method)
+                    .filter(m -> m.getBody().isPresent())
+                    .toList());
+  }
+
+  /** The one text an expression always has, or null. */
+  String constant(Expression e) {
+    var text = flow.textOf(e);
+    return text.size() == 1 && text.get(0).known() ? text.get(0).render() : null;
   }
 
   static Calls read(JavaProject project, TextFlow flow) {
@@ -148,7 +178,45 @@ final class Calls {
           calls.member(field);
       for (var block : unit.findAll(InitializerDeclaration.class)) calls.member(block);
     }
+    for (int i = 0; i < calls.toldReads.size() && i < MAX_TOLD; i++)
+      calls.told(calls.toldReads.get(i));
     return calls;
+  }
+
+  /** The name a helper reads, at each place that tells it. */
+  private void told(ToldRead read) {
+    if (!(read.member() instanceof CallableDeclaration<?> callable)) return;
+    for (var site : sites.getOrDefault(callable, List.of())) {
+      if (site.member() == read.member()) continue;
+      var known = facts.get(site.member());
+      if (known == null) continue;
+      var from =
+          read.from() >= 0 && read.from() < site.call().getArguments().size()
+              ? site.call().getArgument(read.from())
+              : null;
+      String before = from == null ? "" : answers.path(from);
+      for (var name : read.name().bind(site.arguments())) {
+        if (name.known())
+          read(
+              known,
+              name,
+              read.type(),
+              site.call(),
+              before == null ? "" : before,
+              read.attribute());
+        else if (name.usesParameter())
+          toldReads.add(
+              new ToldRead(site.member(), name, read.attribute(), read.type(), parameter(from)));
+      }
+    }
+  }
+
+  private int parameter(Expression from) {
+    var member = from == null ? null : project.callable(from);
+    if (!(from instanceof NameExpr name) || member == null) return -1;
+    for (int i = 0; i < member.getParameters().size(); i++)
+      if (member.getParameter(i).getNameAsString().equals(name.getNameAsString())) return i;
+    return -1;
   }
 
   Facts facts(Node member) {
@@ -467,6 +535,15 @@ final class Calls {
   private static void values(Map<String, List<TextValue>> texts, List<List<TextValue>> values) {
     for (int i = 0; i < values.size(); i++)
       if (!values.get(i).isEmpty()) texts.put("value" + (i + 1), values.get(i));
+  }
+
+  record Caller(Node member, MethodCallExpr call) {}
+
+  /** The calls that reach a member. */
+  List<Caller> callers(Node member) {
+    return sites.getOrDefault(member, List.of()).stream()
+        .map(s -> new Caller(s.member(), s.call()))
+        .toList();
   }
 
   /** The values a text can take, each with the method whose code decides it. */
@@ -828,6 +905,13 @@ final class Calls {
       Map<String, String> notes,
       Map<String, List<TextValue>> texts) {
     var type = project.typeOf(body);
+    if (type.info() == null) {
+      var inner = content(body, 0);
+      if (inner != null && project.typeOf(inner).info() != null) type = project.typeOf(inner);
+      String map = map(inner, state, known);
+      if (map != null) notes.put("bodyMap", map);
+      if (map != null) return;
+    }
     if (type.info() != null) {
       notes.put("requestType", type.info().qualified());
       return;
@@ -842,6 +926,138 @@ final class Calls {
     var text = state.text(body);
     if (text.stream().anyMatch(t -> !t.nothingWritten() || t.usesParameter()))
       texts.put("body", text);
+  }
+
+  /** The part an XPath is looked up in, when it does not start at the top. */
+  private String inside(List<Expression> arguments) {
+    if (arguments.size() < 2 || arguments.get(0).toString().startsWith("\"/")) return "";
+    String path = answers.path(arguments.get(1));
+    return path == null ? "" : path;
+  }
+
+  /** An element or a JSON name looked for as text: {@code "<brand>"}, {@code "\"id\"\\s*:"}. */
+  private static final java.util.regex.Pattern SEARCHED =
+      java.util.regex.Pattern.compile(
+          "(?s)(?:\\(\\?[a-z]+\\))?(?:<(?!/|\\()(?:[\\w.-]+:)?|<\\(\\?:[^)]*\\)\\??|\\\\?\"(?=[^\"]+\\\\?\"\\s*(?:\\\\s\\*)?:))"
+              + "([A-Za-z_][\\w-]*|\\u0000)(?:\\W.*)?");
+
+  private void searched(MethodCallExpr call, TextValue text, Facts known) {
+    TextValue.Part hole = null;
+    var plain = new StringBuilder();
+    for (var part : text.parts()) {
+      if (part.hole() && hole == null) hole = part;
+      plain.append(part.hole() ? "\u0000" : part.text());
+    }
+    var found = SEARCHED.matcher(plain);
+    if (!found.matches()) return;
+    if (!found.group(1).equals("\u0000"))
+      read(known, TextValue.literal(found.group(1), project.source(call)), "", call);
+    else if (hole.parameter() >= 0)
+      toldReads.add(
+          new ToldRead(
+              project.callable(call),
+              TextValue.hole(hole.expression(), hole.parameter(), hole.type(), hole.source()),
+              false,
+              "",
+              -1));
+  }
+
+  /** {@code "brand".equals(child.getLocalName())} and {@code switch (child.getLocalName())}. */
+  private void children(MethodCallExpr name, String receiver, Facts known) {
+    String before =
+        receiver.matches(".*XML(Stream|Event)Reader") ? "" : answers.path(name.getScope().get());
+    var member = project.callable(name);
+    if (before == null || member == null) return;
+    String kept =
+        name.getParentNode().orElse(null) instanceof VariableDeclarator v
+            ? v.getNameAsString()
+            : name.toString();
+    List<Expression> names = new ArrayList<>();
+    for (var test : ((Node) member).findAll(MethodCallExpr.class)) {
+      if (!test.getNameAsString().matches("equals|equalsIgnoreCase")
+          || test.getArguments().size() != 1
+          || test.getScope().isEmpty()) continue;
+      if (test.getArgument(0).toString().equals(kept)) names.add(test.getScope().get());
+      else if (test.getScope().get().toString().equals(kept)) names.add(test.getArgument(0));
+    }
+    for (var choice : ((Node) member).findAll(com.github.javaparser.ast.stmt.SwitchStmt.class))
+      if (choice.getSelector().toString().equals(kept))
+        for (var entry : choice.getEntries()) names.addAll(entry.getLabels());
+    for (var item : names)
+      for (var text : flow.textOf(item)) read(known, text, "", item, before, false);
+  }
+
+  /** What is sent in the end: the content of an entity, the object a text is made from. */
+  private Expression content(Expression body, int depth) {
+    if (depth > 6) return null;
+    if (body.isEnclosedExpr()) return content(body.asEnclosedExpr().getInner(), depth + 1);
+    if (body.isCastExpr()) return content(body.asCastExpr().getExpression(), depth + 1);
+    if (body instanceof ObjectCreationExpr created) {
+      if (!created
+              .getType()
+              .getNameAsString()
+              .matches("\\w*Entity|JSONObject|JSONArray|BufferedInputStream|String")
+          || created.getArguments().isEmpty()) return body;
+      return content(created.getArgument(0), depth + 1);
+    }
+    if (body instanceof MethodCallExpr call) {
+      String name = call.getNameAsString();
+      // The entity or the map is put together in a method of its own.
+      var made = flow.targets(call);
+      if (made.size() == 1 && made.get(0).method().getBody().isPresent())
+        for (var returned :
+            made.get(0).method().findAll(com.github.javaparser.ast.stmt.ReturnStmt.class))
+          if (returned.getExpression().filter(e -> !e.isNullLiteralExpr()).isPresent())
+            return content(returned.getExpression().get(), depth + 1);
+      if (name.matches(
+              "writeValueAsString|writeValueAsBytes|toJson|toJSONString|valueToTree|json|entity|form"
+                  + "|fromObject|fromValue|bodyValue|toJsonTree")
+          && !call.getArguments().isEmpty()) return content(call.getArgument(0), depth + 1);
+      if (name.matches("getBytes|toString|build") && call.getScope().isPresent())
+        return content(call.getScope().get(), depth + 1);
+      return body;
+    }
+    if (body instanceof NameExpr name
+        && !MAP.matcher(project.typeOf(name).simple()).matches()
+        && project.typeOf(name).info() == null
+        && JavaProject.local(name, name.getNameAsString()) instanceof VariableDeclarator variable
+        && variable.getInitializer().isPresent())
+      return content(variable.getInitializer().get(), depth + 1);
+    return body;
+  }
+
+  private static final java.util.regex.Pattern MAP =
+      java.util.regex.Pattern.compile(
+          "(?:\\w*Hash|\\w*Tree|\\w*Sorted|\\w*Multi\\w*)?Map|Properties");
+
+  /** The variable of a map, or a name for one written in place; its entries join the facts. */
+  private String map(Expression content, TextFlow.State state, Facts known) {
+    if (content instanceof NameExpr name) {
+      if (!MAP.matcher(project.typeOf(name).simple()).matches()) return null;
+      if (JavaProject.local(name, name.getNameAsString()) instanceof VariableDeclarator variable
+          && variable.getInitializer().orElse(null) instanceof MethodCallExpr made)
+        entries(name.getNameAsString(), made, state, known);
+      return name.getNameAsString();
+    }
+    if (content instanceof MethodCallExpr made) {
+      String key = "map:" + JavaProject.line(made);
+      return entries(key, made, state, known) ? key : null;
+    }
+    return null;
+  }
+
+  /** {@code Map.of("a", x, "b", y)} and {@code Collections.singletonMap("a", x)}. */
+  private boolean entries(String owner, MethodCallExpr made, TextFlow.State state, Facts known) {
+    if (!made.getNameAsString().matches("of|singletonMap")
+        || !made.getScope().map(Object::toString).orElse("").matches(".*(Map|Collections)")
+        || made.getArguments().size() % 2 != 0) return false;
+    for (int i = 0; i + 1 < made.getArguments().size(); i += 2) {
+      List<Named> named = new ArrayList<>();
+      named(named, made.getArgument(i), made.getArgument(i + 1), state, made);
+      for (var item : named)
+        known.mapped.add(new Built(owner, variable(made.getArgument(i + 1)), item));
+    }
+    return true;
   }
 
   private void responseClass(MethodCallExpr call, Map<String, String> notes) {
@@ -906,7 +1122,19 @@ final class Calls {
             "setRequestProperty|addRequestProperty|setHeader|addHeader|header|setRequestHeader|addRequestHeader")
         && arguments.size() == 2)
       named(known.headers, arguments.get(0), arguments.get(1), state, call);
-    else if (name.equals("addParameter") && arguments.size() == 2)
+    else if (name.equals("setContentType") && arguments.size() == 1)
+      contentType(arguments.get(0), state, call, known);
+    else if (name.matches("put|set|add|addAttribute|putIfAbsent")
+        && arguments.size() == 2
+        && MAP.matcher(project.typeOf(scope).simple()).matches()
+        && variable(scope) != null) {
+      List<Named> named = new ArrayList<>();
+      named(named, arguments.get(0), arguments.get(1), state, call);
+      for (var item : named)
+        known.mapped.add(new Built(variable(scope), variable(arguments.get(1)), item));
+      if (name.equals("add") && project.typeOf(scope).simple().contains("Multi"))
+        known.parameters.addAll(named);
+    } else if (name.equals("addParameter") && arguments.size() == 2)
       named(known.parameters, arguments.get(0), arguments.get(1), state, call);
     else if (name.equals("add")
         && arguments.size() == 2
@@ -924,9 +1152,11 @@ final class Calls {
         && receiver.matches(
             "(?i).*(OutputStream|Writer|PrintStream|\\bout\\b|\\bos\\b|\\bdos\\b).*")
         && !receiver.matches("(?i).*(File|Servlet|Response|System|String).*")
-        && !receiver.matches("(?i).*StringBu.*"))
+        && !receiver.matches("(?i).*StringBu.*")) {
       known.body = append(known.body, state.text(arguments.get(0)));
-    else if (name.equals("setRequestBody") && arguments.size() == 1)
+      String map = map(content(arguments.get(0), 0), state, known);
+      if (map != null) known.bodyMap = map;
+    } else if (name.equals("setRequestBody") && arguments.size() == 1)
       known.body = append(known.body, state.text(arguments.get(0)));
     else if (name.equals("create")
         && !arguments.isEmpty()
@@ -966,6 +1196,30 @@ final class Calls {
     reads(call, name, receiver, state, known);
   }
 
+  /** {@code headers.setContentType(MediaType.APPLICATION_JSON)}. */
+  private void contentType(Expression value, TextFlow.State state, Node at, Facts known) {
+    String constant = value.toString().replaceFirst(".*\\.", "").replaceFirst("_UTF8$", "");
+    String type =
+        switch (constant) {
+          case "APPLICATION_JSON" -> "application/json";
+          case "APPLICATION_FORM_URLENCODED" -> "application/x-www-form-urlencoded";
+          case "MULTIPART_FORM_DATA" -> "multipart/form-data";
+          case "TEXT_XML" -> "text/xml";
+          case "APPLICATION_XML" -> "application/xml";
+          case "TEXT_PLAIN" -> "text/plain";
+          default -> null;
+        };
+    if (type == null && value instanceof MethodCallExpr parsed && !parsed.getArguments().isEmpty())
+      for (var text : state.text(parsed.getArgument(0))) if (text.known()) type = text.render();
+    if (type == null || type.isBlank()) return;
+    known.headers.add(
+        new Named(
+            "Content-Type",
+            "",
+            List.of(TextValue.literal(type, project.source(at))),
+            project.source(at)));
+  }
+
   private static String variable(Expression expression) {
     return expression instanceof NameExpr n ? n.getNameAsString() : null;
   }
@@ -983,24 +1237,48 @@ final class Calls {
   private void reads(
       MethodCallExpr call, String name, String receiver, TextFlow.State state, Facts known) {
     var arguments = call.getArguments();
+    if (name.matches(Answers.OWN_NAME)) children(call, receiver, known);
     if (arguments.isEmpty()) return;
+    var scope = call.getScope().orElseThrow();
+    if (name.matches("compile|indexOf|split|matches|replaceAll|replaceFirst"))
+      for (var text : state.text(arguments.get(0))) searched(call, text, known);
+    String before = answers.path(scope);
+    if (name.matches("getAttribute|getAttributeNS|attributeValue|getAttributeValue")
+        && (before != null && !before.isEmpty()
+            || receiver.matches("(?:.*\\.)?(Element|OMElement)"))) {
+      for (var text : state.text(arguments.get(arguments.size() - 1)))
+        part(call, known, text, "", before, true);
+      return;
+    }
     if (name.matches(
         "getElementsByTagName|getElementsByTagNameNS|elementText|elementTextTrim|getChildText|getChildTextTrim|getChild|getChildren|element|elements|getFirstChildWithName|getChildrenWithName|getChildrenWithLocalName")) {
       for (var text : qualifiedName(arguments.get(arguments.size() - 1), state))
-        read(known, text, "", call);
+        part(call, known, text, "", before, false);
     } else if (name.matches("evaluate|compile|selectSingleNode|selectNodes|valueOf|selectObject")
         && !receiver.matches("(?i).*(Pattern|String).*")) {
       for (var text : state.text(arguments.get(0)))
-        if (text.known() && text.render().contains("/")) read(known, text, "", call);
-    } else if (receiver.matches("(?i).*(JSONObject|JsonObject|JsonNode|ObjectNode|JSONArray).*")
-        && name.matches("get\\w*|opt\\w*|path|at|findValue|has")) {
-      String type = name.replaceFirst("^(get|opt|path|at|findValue|has)(AsJson|As)?", "");
-      for (var text : state.text(arguments.get(0))) read(known, text, type, call);
+        if (text.known() && (text.render().contains("/") || receiver.matches("(.*\\.)?XPath")))
+          read(known, text, "", call, inside(arguments), false);
+    } else if ((receiver.matches("(?i).*(JSONObject|JsonObject|JsonNode|ObjectNode|JSONArray).*")
+            || before != null && !name.equals("getBytes"))
+        && name.matches("get\\w*|opt\\w*|path|at|findValue|has|hasNonNull|containsKey")) {
+      String type =
+          name.replaceFirst(
+              "^(get|opt|path|at|findValue|hasNonNull|has|containsKey)(AsJson|As|OrDefault)?", "");
+      if (type.isEmpty()
+          && call.getParentNode().orElse(null) instanceof MethodCallExpr turned
+          && turned.getNameAsString().matches("as[A-Z]\\w*|\\w+Value"))
+        type =
+            turned
+                .getNameAsString()
+                .replaceFirst("^as", "")
+                .replaceFirst("Value$", "")
+                .replaceFirst("^Text$", "String");
+      if (type.matches("JSONObject|JSONArray|Object|Array")) type = "";
+      if (!arguments.get(0).isIntegerLiteralExpr())
+        for (var text : state.text(arguments.get(0))) part(call, known, text, type, before, false);
     } else if (name.equals("substringBetween") && arguments.size() >= 2) {
       for (var text : state.text(arguments.get(1))) read(known, text, "", call);
-    } else if (name.matches("indexOf|split") && arguments.size() == 1) {
-      for (var text : state.text(arguments.get(0)))
-        if (text.known() && text.render().matches("<[\\w:.-]+/?>")) read(known, text, "", call);
     } else if (name.matches(
         "readValue|fromJson|parseObject|toBean|unmarshal|convertValue|toJavaObject|treeToValue"))
       for (var argument : arguments)
@@ -1010,7 +1288,27 @@ final class Calls {
         }
   }
 
+  /** A named part read from {@code before}; a name that comes in as a parameter waits. */
+  private void part(
+      MethodCallExpr call,
+      Facts known,
+      TextValue name,
+      String type,
+      String before,
+      boolean attribute) {
+    if (name.known()) read(known, name, type, call, before == null ? "" : before, attribute);
+    else if (name.nothingWritten() && name.usesParameter())
+      toldReads.add(
+          new ToldRead(
+              project.callable(call), name, attribute, type, parameter(call.getScope().get())));
+  }
+
   private void read(Facts known, TextValue text, String type, Node at) {
+    read(known, text, type, at, "", false);
+  }
+
+  private void read(
+      Facts known, TextValue text, String type, Node at, String before, boolean attribute) {
     if (!text.known()) return;
     String path =
         text.render()
@@ -1018,10 +1316,11 @@ final class Calls {
             .replaceAll("\\[[^\\]]*]|/text\\(\\)|/node\\(\\)", "")
             .replaceAll("^\\$?\\.?/*", "");
     List<String> steps = new ArrayList<>();
+    if (!before.isEmpty()) steps.addAll(List.of(before.split("/+")));
     for (String step : path.split("/+")) {
       String local = step.substring(step.indexOf(':') + 1).replaceFirst("^@", "");
       if (!local.matches("[\\p{L}_][\\w.-]*")) return;
-      steps.add(local);
+      steps.add((attribute || step.contains("@") ? "@" : "") + local);
     }
     known.reads.add(new Named(String.join("/", steps), type, List.of(), project.source(at)));
   }

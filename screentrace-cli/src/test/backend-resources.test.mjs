@@ -14,13 +14,14 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, before, test } from 'node:test';
 import claims, { secrets as claimSecrets } from './fixtures/struts-claims.mjs';
+import rentals from './fixtures/spring-rentals.mjs';
 import orders, { secrets as orderSecrets } from './fixtures/spring-orders.mjs';
 
 const repo = fileURLToPath(new URL('../../../', import.meta.url)),
   root = mkdtempSync(path.join(tmpdir(), 'screentrace-backend-'));
 let md;
 
-function analyze(name, fixture) {
+function analyze(name, fixture, contextPaths = [`/${name}`]) {
   const source = path.join(root, 'projects', name),
     output = path.join(root, 'out');
   fixture((file, text) => {
@@ -34,7 +35,7 @@ function analyze(name, fixture) {
     JSON.stringify({
       projectRoot: path.join(root, 'projects'),
       outputRoot: output,
-      contextPaths: { [source]: ['/' + name] },
+      contextPaths: contextPaths.length ? { [source]: contextPaths } : {},
     }),
   );
   const run = spawnSync(
@@ -87,10 +88,12 @@ const review = (graph, decision) => ({
 });
 const at = { generatedAt: '2026-01-01T00:00:00Z' };
 
-let spring, struts;
+let spring, struts, plain;
 before(async () => {
   spring = analyze('orders', orders);
   struts = analyze('claims', claims);
+  // Nobody has said under which context path this one runs.
+  plain = analyze('rentals', rentals, []);
   md = await import(pathToFileURL(path.join(repo, 'screentrace-viewer/dist/review-md.mjs')));
 });
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -291,7 +294,7 @@ test('an md written before this layout still opens', async () => {
 });
 
 test('the delivery folder reads from an overview and every link leads somewhere', async () => {
-  for (const run of [spring, struts]) {
+  for (const run of [spring, struts, plain]) {
     const files = await md.deliveryFiles(payload(run.graph), review(run.graph, 'KEEP'), at),
       byPath = new Map(files.map((f) => [f.path, f.text]));
     assert.equal(files[0].path, '00-overview.md');
@@ -332,6 +335,125 @@ test('the overview and one feature file answer what each step does', async () =>
     ],
   ])
     for (const word of words) assert.ok(step.includes(word), word);
+});
+
+/** The rows a handler has for what an attribute lists, each as the named parts joined. */
+const rows = (graph, handler, name, ...keys) =>
+  list(named(graph, 'HANDLER', handler), name).map((row) => keys.map((k) => row[k]));
+
+test('a role that is one way in is told apart from a role that is needed', async () => {
+  const { graph } = plain;
+  const access = (handler) => rows(graph, handler, 'accessRules', 'effect', 'rule', 'or');
+  assert.deepEqual(access('RentalController.cancel()'), [
+    ['REQUIRED', 'request.isUserInRole("MANAGER")', undefined],
+  ]);
+  const staff = 'request.isUserInRole("CLERK") || request.isUserInRole("MANAGER")';
+  assert.deepEqual(access('RentalController.detail()'), [
+    ['CHOICE', staff, undefined],
+    ['ALTERNATIVE', staff, ['granted(request, id)']],
+  ]);
+  assert.deepEqual(access('RentalController.submit()'), []);
+  const [overview] = await md.deliveryFiles(payload(graph), review(graph, 'KEEP'), at),
+    line = (start) => overview.text.split('\n').find((l) => l.startsWith(start));
+  assert.match(line('| `CLERK` |'), /^\| `CLERK` \| — \| \[`A-/);
+  assert.match(overview.text, /`GET \/rentals\/\{id\}` \| IN_USE \| .*或其他條件/);
+  assert.match(overview.text, /cancel` \| IN_USE \| `request\.isUserInRole\("MANAGER"\)` \|/);
+});
+
+test('one API stays one however pages spell the context path', () => {
+  const { graph } = plain,
+    apis = graph.nodes.filter((n) => n.type === 'ENDPOINT').map((n) => n.name);
+  assert.equal(new Set(apis).size, apis.length);
+  assert.ok(!apis.some((name) => /contextPath|\$\{|<%/.test(name)), apis.join('\n'));
+  assert.equal(apis.length, 9);
+  const used = new Set(graph.relationships.filter((e) => /^(CALLS|TRIGGERS)$/.test(e.type)).map((e) => e.to));
+  for (const name of ['/ajax/models', '/rentals/price', '/staff/files/{id}/delete'])
+    assert.ok(
+      graph.nodes.some((n) => n.type === 'ENDPOINT' && n.name.includes(name) && used.has(n.id)),
+      name,
+    );
+  assert.ok(!graph.diagnostics.some((d) => d.code === 'JS_SCRIPT_REFERENCE'));
+});
+
+test('what tests call and create is not part of the application', () => {
+  assert.doesNotMatch(plain.text, /runtime-test|localhost:8080|jdbc:h2|probe_only/);
+});
+
+test('messages written and read in different ways show their fields', () => {
+  const { graph } = plain,
+    service = (name) => named(graph, 'INTEGRATION', name),
+    told = (name) => [
+      fields(list(service(name), 'request')),
+      fields(list(service(name), 'response')),
+    ];
+  assert.deepEqual(told('/api/messages'), [
+    ['phone', 'text'],
+    ['code', 'messageId'],
+  ]);
+  assert.equal(service('/api/messages').attributes.contentType, 'application/json');
+  assert.deepEqual(told('/send'), [
+    ['to', 'message'],
+    ['ticket', 'ticket/no'],
+  ]);
+  assert.deepEqual(told('/mail'), [['address', 'content'], ['mailId']]);
+  assert.deepEqual(told('/points'), [['member'], ['data', 'data/balance']]);
+  assert.deepEqual(told('findAsset')[0], ['findAsset', 'findAsset/assetNo']);
+  assert.deepEqual(told('findAsset')[1].sort(), [
+    'asset',
+    'asset/@state',
+    'asset/brand',
+    'asset/modelName',
+  ]);
+  assert.deepEqual(told('getStock')[1], ['stock', 'stock/shelf', 'stock/quantity']);
+  assert.deepEqual(told('getOwner')[1], ['ownerName', 'ownerUnit']);
+  assert.deepEqual(told('getPlace')[1], ['city', 'street']);
+  // An answer known only from what the program reads says so.
+  assert.match(service('/send').attributes.notes, /服務實際可能回傳更多/);
+});
+
+test('a state written from a variable lists its values and what came before', async () => {
+  const { graph } = plain,
+    changes = (handler, state) =>
+      list(named(graph, 'HANDLER', handler), 'stateChanges')
+        .filter((c) => c.enum === state)
+        .map((c) => [(c.from || []).join(), c.value, c.resolution]);
+  assert.deepEqual(changes('RentalController.review()', 'rentals.status'), [
+    ['SUBMITTED', 'UNDER_REVIEW', 'CONFIRMED'],
+    ['UNDER_REVIEW', 'APPROVED', 'CONFIRMED'],
+    ['UNDER_REVIEW', 'REJECTED', 'CONFIRMED'],
+  ]);
+  assert.deepEqual(
+    changes('RentalController.review()', 'review_events.status').map((c) => c[1]),
+    ['UNDER_REVIEW', 'APPROVED', 'REJECTED'],
+  );
+  assert.deepEqual(changes('RentalController.cancel()', 'rentals.status'), [
+    ['SUBMITTED', 'CANCELLED', 'CONFIRMED'],
+  ]);
+  assert.deepEqual(changes('RentalController.submit()', 'notice_logs.status'), [
+    ['', 'SENT', 'CONFIRMED'],
+    ['', 'FAILED', 'CONFIRMED'],
+  ]);
+  // Made in another method: the values it is ever given, and only as a guess.
+  assert.deepEqual(changes('RentalController.cancel()', 'return_slips.state'), [
+    ['', 'CHECKED', 'INFERRED'],
+    ['', 'WAITING', 'INFERRED'],
+  ]);
+  const files = await md.deliveryFiles(payload(graph), review(graph, 'KEEP'), at);
+  assert.doesNotMatch(files.find((f) => f.path === 'states.md').text, /UNRESOLVED/);
+});
+
+test('checks run by validation group, and refer to their condition', async () => {
+  const { graph } = plain,
+    text = await md.generateMarkdown(payload(graph), review(graph, 'KEEP'), at),
+    api = (route) =>
+      text.split(/^### /m).find((part) => part.startsWith('A-') && part.includes(`\`${route}\``));
+  // Each step checks only its own group's fields.
+  assert.match(api('POST /rentals/place'), /`place` \| `BODY` \| `String` \| 是/);
+  assert.match(api('POST /rentals/place'), /`contact` \| `BODY` \| `String` \| 否/);
+  assert.match(api('POST /rentals'), /`Size\(max=20\)` \| `聯絡人不可超過 20 字`/);
+  for (const row of text.match(/^\| `V-.*$/gm)) assert.doesNotMatch(row, /UNRESOLVED/);
+  assert.doesNotMatch(text, /已省略/);
+  assert.match(api('POST /staff/rentals/{id}/review'), /伺服器端檢查 `RentalService\.java:\d+` 不通過/);
 });
 
 test('the same project gives the same graph and md', async () => {

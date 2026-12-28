@@ -30,6 +30,9 @@ public class ApiContractExtractor {
   /** Validation groups of the fields a class declares as required, by source and name. */
   private final Map<String, List<String>> requiredIn = new HashMap<>();
 
+  /** The groups a validation group extends; checking it checks those too. */
+  private final Map<String, List<String>> groupParents = new HashMap<>();
+
   public ApiContractExtractor(Path root, List<Path> javaFiles) {
     for (Path file : javaFiles) index(root, file);
   }
@@ -113,7 +116,17 @@ public class ApiContractExtractor {
   private boolean checked(Field field, List<String> groups) {
     var own = requiredIn.get(field.source() + "|" + field.name());
     return own != null
-        && (own.isEmpty() ? groups.isEmpty() : own.stream().anyMatch(groups::contains));
+        && (own.isEmpty() ? groups.isEmpty() : own.stream().anyMatch(included(groups)::contains));
+  }
+
+  private Set<String> included(List<String> groups) {
+    Set<String> result = new java.util.HashSet<>();
+    var pending = new java.util.ArrayDeque<>(groups);
+    while (!pending.isEmpty()) {
+      String name = pending.pop();
+      if (result.add(name)) pending.addAll(groupParents.getOrDefault(name, List.of()));
+    }
+    return result;
   }
 
   private static Field optional(Field field) {
@@ -145,6 +158,13 @@ public class ApiContractExtractor {
           JavaSources.parse(
               SafeProjectFiles.readUtf8Limited(root, file, SafeProjectFiles.MAX_SOURCE_FILE_BYTES));
       for (ClassOrInterfaceDeclaration type : unit.findAll(ClassOrInterfaceDeclaration.class)) {
+        if (type.isInterface() && !type.getExtendedTypes().isEmpty())
+          groupParents
+              .computeIfAbsent(type.getNameAsString(), k -> new ArrayList<>())
+              .addAll(
+                  type.getExtendedTypes().stream()
+                      .map(t -> simpleType(t.getNameAsString()))
+                      .toList());
         List<Field> fields = new ArrayList<>();
         for (var declaration : type.getFields())
           if (!declaration.isStatic())

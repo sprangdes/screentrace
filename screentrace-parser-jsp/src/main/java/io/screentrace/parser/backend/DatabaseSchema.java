@@ -50,6 +50,7 @@ final class DatabaseSchema {
   private final List<Effect> effects;
   private final DatabaseModel model = new DatabaseModel();
   private final MappingReader mappings;
+  private final StateValues states;
 
   /** Statements each member runs, for matching the columns it reads back and the values it sets. */
   private final Map<Node, List<Ran>> ran = new IdentityHashMap<>();
@@ -69,6 +70,7 @@ final class DatabaseSchema {
     this.xml = xml;
     this.calls = calls;
     this.effects = effects;
+    states = new StateValues(project, calls);
     mappings = new MappingReader(project, model, inventory.technologies().contains("Spring Boot"));
   }
 
@@ -205,6 +207,7 @@ final class DatabaseSchema {
             && entry.getKey().name().equalsIgnoreCase(column.name())) before.add(entry.getValue());
       List<Calls.Given> given = new ArrayList<>();
       String literal = statement.literals.get(column);
+      if (literal == null && followed(effect, used, column, before, usage)) continue;
       if (literal != null)
         given.add(new Calls.Given(effect.member(), TextValue.literal(literal, usage.source)));
       for (var parameter : statement.parameters.entrySet())
@@ -220,10 +223,78 @@ final class DatabaseSchema {
                     ? null
                     : item.value().readable().replaceAll("^\\{(.*)}$", "$1"),
                 before,
+                false,
+                null,
+                List.of(),
                 item.member(),
                 label(effect.member()),
                 usage.source));
     }
+  }
+
+  /** The values a variable can bring, each with the value the row must have had (ADR 0206). */
+  private boolean followed(
+      Effect effect, Used used, SqlText.Column column, List<String> literals, Usage usage) {
+    var statement = used.statement();
+    StateValues.Term value = null;
+    List<StateValues.Term> before = new ArrayList<>();
+    for (var parameter : statement.parameters.entrySet()) {
+      if (parameter.getValue().equals(column)) value = term(effect, parameter.getKey());
+      else if (statement.equal.contains(parameter.getKey())
+          && !parameter.getValue().role().equals("WRITE")
+          && parameter.getValue().name().equalsIgnoreCase(column.name())) {
+        var term = term(effect, parameter.getKey());
+        before.add(term == null ? StateValues.Term.text(null) : term);
+      }
+    }
+    if (value == null) return false;
+    var writes = states.writes(effect.member(), value, before);
+    if (writes.stream().allMatch(w -> w.value() == null))
+      writes = states.anywhere(effect.member(), value);
+    if (writes.isEmpty()) return false;
+    for (var write : writes) {
+      List<String> prior = new ArrayList<>(literals);
+      prior.addAll(write.before());
+      model.stateWrites.add(
+          new DatabaseModel.StateWrite(
+              used.tables().get(column.table()),
+              column.name(),
+              write.value(),
+              write.value() == null ? expression(value(effect, position(statement, column))) : null,
+              prior,
+              write.beforePartial(),
+              write.reason(),
+              write.values(),
+              write.member(),
+              label(effect.member()),
+              usage.source));
+    }
+    return true;
+  }
+
+  private static int position(SqlText.Statement statement, SqlText.Column column) {
+    for (var parameter : statement.parameters.entrySet())
+      if (parameter.getValue().equals(column)) return parameter.getKey();
+    return -1;
+  }
+
+  private static String expression(List<TextValue> texts) {
+    return texts.isEmpty() ? "" : texts.get(0).readable().replaceAll("^\\{(.*)}$", "$1");
+  }
+
+  /** The argument behind the statement's n-th parameter, as written in the program. */
+  private StateValues.Term term(Effect effect, int position) {
+    var texts = value(effect, position);
+    if (texts.size() != 1 || texts.get(0).parts().size() != 1) return null;
+    var text = texts.get(0);
+    if (text.known()) return StateValues.Term.text(text.render().strip());
+    var part = text.parts().get(0);
+    if (part.parameter() >= 0) return StateValues.Term.parameter(part.parameter());
+    com.github.javaparser.ast.expr.Expression found = null;
+    for (var item : effect.member().findAll(com.github.javaparser.ast.expr.Expression.class))
+      if (item.toString().equals(part.expression())
+          && (found == null || JavaProject.line(item) == part.source().line())) found = item;
+    return found == null ? null : StateValues.Term.of(found);
   }
 
   /** What the program passes for the statement's n-th parameter. */

@@ -120,6 +120,9 @@ final class DatabaseModel {
       String value,
       String expression,
       List<String> before,
+      boolean beforePartial,
+      String reason,
+      List<String> values,
       Node decidedBy,
       String in,
       SourceLocation source) {}

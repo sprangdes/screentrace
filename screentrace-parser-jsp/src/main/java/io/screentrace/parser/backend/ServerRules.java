@@ -69,8 +69,17 @@ final class ServerRules {
       for (var returned : unit.findAll(ReturnStmt.class)) rules.returned(returned);
     }
     for (var type : project.types()) rules.annotated(type);
+    rules.access.addAll(RoleChecks.read(project, ServerRules::roleTest));
     rules.javaUrls();
     return rules;
+  }
+
+  private static boolean roleTest(MethodCallExpr call) {
+    return call.getNameAsString()
+            .matches("isUserInRole|hasRole|hasAnyRole|hasAuthority|hasAnyAuthority")
+        && !call.getArguments().isEmpty()
+        && !GRANT.matcher(before(call)).matches()
+        && !MATCHER.matcher(before(call)).matches();
   }
 
   // ---- checks
@@ -96,16 +105,6 @@ final class ServerRules {
           created.get().getType().getNameAsString(),
           null,
           created.get());
-      return;
-    }
-    if (name.matches("isUserInRole|hasRole|hasAnyRole|hasAuthority|hasAnyAuthority")
-        && !arguments.isEmpty()
-        && !GRANT.matcher(before(call)).matches()
-        && !MATCHER.matcher(before(call)).matches()) {
-      Map<String, Object> row = new LinkedHashMap<>();
-      row.put("basis", "CODE");
-      row.put("rule", text(call));
-      add(access, call, row);
       return;
     }
     Expression field = null;
@@ -231,7 +230,7 @@ final class ServerRules {
         || statement.isBreakStmt();
   }
 
-  private static String not(Expression condition) {
+  static String not(Expression condition) {
     String text = text(condition);
     return condition.isMethodCallExpr() || condition.isNameExpr() || condition.isFieldAccessExpr()
         ? "!" + text

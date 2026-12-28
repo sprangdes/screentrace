@@ -520,11 +520,20 @@ public final class BackendResources {
   /** State columns written by SQL join the states written to Java fields (ADR 0160, 0201). */
   private void stateWrites(DatabaseModel database) {
     Map<String, java.util.TreeSet<String>> values = new TreeMap<>();
-    for (var write : database.stateWrites)
+    Map<String, List<String>> declared = new TreeMap<>();
+    for (var write : database.stateWrites) {
       if (write.value() != null)
         values
             .computeIfAbsent(name(database, write), k -> new java.util.TreeSet<>())
             .add(write.value());
+      // An enum's constants come in the order it declares them.
+      if (!write.values().isEmpty()) declared.putIfAbsent(name(database, write), write.values());
+    }
+    declared.forEach(
+        (name, all) -> {
+          if (all.containsAll(values.getOrDefault(name, new java.util.TreeSet<>()))) return;
+          declared.put(name, List.of());
+        });
     Map<String, List<Map<String, Object>>> byHandler = new TreeMap<>();
     for (var write : database.stateWrites) {
       for (var path : ways(write.decidedBy())) {
@@ -535,13 +544,24 @@ public final class BackendResources {
         row.put("in", write.in());
         row.put("enum", name(database, write));
         row.put("kind", "SQL");
-        row.put("values", values.getOrDefault(name(database, write), new java.util.TreeSet<>()));
+        var all = declared.getOrDefault(name(database, write), List.of());
+        row.put(
+            "values",
+            all.isEmpty()
+                ? values.getOrDefault(name(database, write), new java.util.TreeSet<>())
+                : all);
         row.put("field", write.column());
         if (write.value() != null) row.put("value", write.value());
         if (!write.before().isEmpty()) row.put("from", write.before());
+        if (write.beforePartial()) row.put("fromPartial", true);
         row.put(
             "resolution",
-            write.value() == null ? ResolutionStatus.UNRESOLVED.name() : path.resolution().name());
+            write.value() == null
+                ? ResolutionStatus.UNRESOLVED.name()
+                : write.reason() != null
+                    ? ResolutionStatus.INFERRED.name()
+                    : path.resolution().name());
+        if (write.reason() != null) row.put("reason", write.reason());
         if (write.value() == null) row.put("reason", "值由 " + write.expression() + " 決定");
         row.put("source", place(write.source()));
         var rows = byHandler.computeIfAbsent(path.from(), k -> new ArrayList<>());

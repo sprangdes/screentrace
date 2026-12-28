@@ -151,6 +151,12 @@ export function resolveValue(
       return unknown(text(node, code), true);
     if (node.object.type === 'Identifier') {
       const found = lookup(env, node.object.name);
+      // `window.contextPath` is the page's global of that name.
+      if (!found && node.object.name === 'window') {
+        const global = globals.get(node.property.name);
+        if (global?.length === 1 && !seen.has(global[0]))
+          return global[0].resolve(new Set([...seen, global[0]]));
+      }
       if (found && found.scope.invalid.has(node.object.name))
         return unknown(text(node, code), true);
       if (found && !found.scope.invalid.has(node.object.name) && !seen.has(found.entry)) {

@@ -1076,7 +1076,7 @@ export class MdBody {
         compact(
           ['情況', '訊息', '顯示'],
           outcomes.map((o) => [
-            fragment(o.when) === '—' ? '其他情況' : fragment(o.when),
+            this.situation(o, handlers),
             joined(o.texts.map((text) => code(text))),
             joined(o.to.map((id) => this.named(id))),
           ]),
@@ -1116,10 +1116,39 @@ export class MdBody {
     return joined(
       rules.map(
         (r) =>
-          `${code(r.rule, r.source)}(${r.basis === 'URL' ? `網址規則 ${code(r.path)}` : r.basis === 'CODE' ? `程式判斷,${code(r.in)}` : `標註在 ${code(r.in)}`} ${this.at(r.source, base)}${isOpen(r.resolution) ? ` ${r.resolution}` : ''})`,
+          `${this.accessText(r)}(${r.basis === 'URL' ? `網址規則 ${code(r.path)}` : r.basis === 'CODE' ? `程式判斷,${code(r.in)}` : `標註在 ${code(r.in)}`} ${this.at(r.source, base)}${isOpen(r.resolution) ? ` ${r.resolution}` : ''})`,
       ),
       ';',
     );
+  }
+
+  /** When a page outcome happens; one that follows an exception says which check throws it. */
+  private situation(o: PageOutcome, handlers: Node[]) {
+    if (!o.when) return '其他情況';
+    const thrown = o.when.match(/^發生 ([\w.$]+)$/);
+    if (!thrown) return fragment(o.when);
+    // A message with a run-time part ends in an ellipsis here and names the part there.
+    const plain = (text: string) => text.replace(/\{[^{}]*\}|…/g, '…'),
+      said = new Set(o.texts.map(plain)),
+      checks = handlers
+        .flatMap(serverChecks)
+        .filter((c) => c.kind === 'THROW' && c.message && said.has(plain(c.message)));
+    return checks.length
+      ? `伺服器端檢查 ${joined(unique(checks.map((c) => this.at(c.source))))} 不通過`
+      : `發生 ${code(thrown[1])}`;
+  }
+
+  /** The rule with what it is for: a role that is needed reads differently from one way in. */
+  private accessText(r: AccessRule) {
+    const rule = code(r.rule, r.source);
+    if (r.effect === 'ALTERNATIVE')
+      return `${rule} 或 ${joined(
+        r.or.map((o) => code(o, r.source)),
+        ' 或 ',
+      )},符合其一即可,不一定要有角色`;
+    if (r.effect === 'CHOICE') return `不是限制:依 ${rule} 有不同處理`;
+    if (r.effect === 'UNKNOWN') return `看不出 ${rule} 的作用`;
+    return rule;
   }
 
   /** What a handler does behind the page: calls, checks, states, tables, services, amounts. */
@@ -1448,9 +1477,19 @@ export class MdBody {
     const out: string[] = [],
       named = previewRoles(this.payload),
       rules = new Map<string, { rule: AccessRule; apis: string[] }>(),
-      roles = new Map<string, Set<string>>();
-    const mention = (text: string, id: string) => {
-      for (const role of rolesIn(text)) roles.set(role, (roles.get(role) || new Set()).add(id));
+      roles = new Map<string, Record<AccessRule['effect'], Set<string>>>();
+    const entry = (role: string) => {
+      const found = roles.get(role) || {
+        REQUIRED: new Set(),
+        ALTERNATIVE: new Set(),
+        CHOICE: new Set(),
+        UNKNOWN: new Set(),
+      };
+      roles.set(role, found);
+      return found;
+    };
+    const mention = (text: string, id: string, effect: AccessRule['effect'] = 'REQUIRED') => {
+      for (const role of rolesIn(text)) entry(role)[effect].add(id);
     };
     for (const n of this.endpoints) {
       for (const r of accessRules(n)) {
@@ -1461,11 +1500,11 @@ export class MdBody {
         mention(r.rule, n.id);
       }
       for (const h of this.handlersOf.get(n.id) || [])
-        for (const r of accessRules(h)) mention(r.rule, n.id);
+        for (const r of accessRules(h)) mention(r.rule, n.id, r.effect);
     }
     for (const s of this.screens)
       for (const rule of [s.attributes.securityAccess || '']) mention(rule, s.id);
-    for (const role of named.keys()) if (!roles.has(role)) roles.set(role, new Set());
+    for (const role of named.keys()) entry(role);
     const personas = graphPersonas(this.graph).filter((p) => p.flow?.reached?.length);
     if (personas.length)
       out.push(
@@ -1490,13 +1529,26 @@ export class MdBody {
     if (roles.size)
       out.push(
         compact(
-          ['角色代碼', '名稱', '規則提到它的 API 與畫面'],
+          [
+            '角色代碼',
+            '名稱',
+            '需要這個角色(或同一條規則列出的其他角色)',
+            '有這個角色或符合其他條件都可以',
+            '只是處理方式不同,不是限制',
+            '作用無法確定',
+          ],
           [...roles]
             .sort(([a], [b]) => order(a, b))
-            .map(([role, ids]) => [
+            .map(([role, by]) => [
               code(role),
               named.get(role) && named.get(role) !== role ? code(named.get(role)) : '',
-              joined([...ids].map((id) => this.ref(id))),
+              ...[
+                by.REQUIRED,
+                // An API that needs the role needs no second mention.
+                ...[by.ALTERNATIVE, by.CHOICE, by.UNKNOWN].map(
+                  (ids) => new Set([...ids].filter((id) => !by.REQUIRED.has(id))),
+                ),
+              ].map((ids) => joined([...ids].map((id) => this.ref(id)))),
             ]),
         ),
       );
@@ -1945,15 +1997,52 @@ export class MdBody {
     };
     const open = (list: string[]) =>
       joined(list.filter(isOpen).sort(order)).replaceAll('、', ' / ');
+    // Steps on the way to a found target may have been open; the target itself is what counts.
+    const settled = new Set(
+      (graph.relationships || [])
+        .filter((e) => !isOpen(e.confidence))
+        .map((e) => `${e.from}>${e.to}`),
+    );
+    const found = (b: Behavior) => {
+      const trigger = rootTrigger(this.index, b);
+      return (
+        !!b.targetId &&
+        !!trigger &&
+        this.nodes.get(trigger)?.type === 'COMPONENT' &&
+        settled.has(`${trigger}>${b.targetId}`)
+      );
+    };
+    // A script several pages share: where one page has the element it waits for, the same handler
+    // on a page without that element is not an open question.
+    const handler = (b: Behavior) =>
+      [
+        b.expression,
+        ...(b.evidence || [])
+          .filter((e) => /\.m?js$/.test(e.source?.file || ''))
+          .map((e) => `${e.source!.file}:${e.source!.line}`)
+          .sort(order),
+      ].join('|');
+    const bound = new Set((graph.behaviors || []).filter(found).map(handler));
+    const openBehavior = (b: Behavior) =>
+      (b.evidence || []).some((e) => isOpen(e.resolution)) &&
+      !found(b) &&
+      !(unresolvedSelector(b) && bound.has(handler(b)));
+    const settledTriggers = new Set(
+      (graph.behaviors || []).filter(found).map((b) => rootTrigger(this.index, b)),
+    );
+    const foundAt = new Set(
+      (graph.behaviors || []).filter(found).map((b) => {
+        const source = this.nodes.get(rootTrigger(this.index, b)!)?.source;
+        return `${source?.file}:${source?.line}`;
+      }),
+    );
     const said = new Set(
-      (graph.behaviors || [])
-        .filter((b) => (b.evidence || []).some((e) => isOpen(e.resolution)))
-        .map((b) => rootTrigger(this.index, b)),
+      (graph.behaviors || []).filter(openBehavior).map((b) => rootTrigger(this.index, b)),
     );
     for (const n of graph.nodes) {
       const what = n.attributes.bindingSelector || n.attributes.targetExpression;
       // What a component does not say itself, the row of its behavior says.
-      if (!what && said.has(n.id)) continue;
+      if (!what && (said.has(n.id) || settledTriggers.has(n.id))) continue;
       const status = open([
         n.confidence,
         ...((n.evidence || []) as Evidence[]).map((e) => e.resolution),
@@ -1962,8 +2051,8 @@ export class MdBody {
         add(this.named(n.id), code(n.type), status, code(what, n.source), this.at(n.source));
     }
     for (const b of graph.behaviors || []) {
+      if (!openBehavior(b)) continue;
       const status = open((b.evidence || []).map((e) => e.resolution));
-      if (!status) continue;
       const source = b.evidence![0]?.source,
         trigger = rootTrigger(this.index, b);
       add(
@@ -1993,9 +2082,19 @@ export class MdBody {
       if (status) add(this.ref(r.id), code(r.kind), status, '—', this.evidence(r.evidence));
     }
     const notes = new Map<string, string[]>();
+    let contextless = false;
     for (const d of graph.diagnostics || []) {
       const diagnostic = d as { code?: string; source?: Source; confidence?: string } | null;
       if (!diagnostic || typeof diagnostic !== 'object' || !diagnostic.code) continue;
+      const source = diagnostic.source;
+      // The page's own reading could not follow a target that the whole analysis then found.
+      if (diagnostic.code === 'JSP_UNRESOLVED' && foundAt.has(`${source?.file}:${source?.line}`))
+        continue;
+      // One missing setting, not one open point for every address.
+      if (diagnostic.code === 'CONTEXT_PATH_UNSPECIFIED') {
+        contextless = true;
+        continue;
+      }
       const key = `${code(diagnostic.code)}|${diagnostic.confidence || '—'}`;
       notes.set(key, [...(notes.get(key) || []), this.at(diagnostic.source)]);
     }
@@ -2010,6 +2109,10 @@ export class MdBody {
           )
         : '沒有未解析的項目。',
     );
+    if (contextless)
+      out.push(
+        '沒有設定部署的 context path;這份文件的網址都從應用程式根目錄寫起,不影響 API 的對應。',
+      );
     if (notes.size)
       out.push(
         '分析診斷:',
@@ -2074,9 +2177,9 @@ export class MdBody {
       code(this.endpointLabel(n), n.source),
       direct === 'UNDECIDED' ? this.usage.get(n.id)!.status : direct,
       joined(
-        [...accessRules(n), ...(this.handlersOf.get(n.id) || []).flatMap(accessRules)].map((r) =>
-          code(r.rule),
-        ),
+        [...accessRules(n), ...(this.handlersOf.get(n.id) || []).flatMap(accessRules)]
+          .filter((r) => r.effect !== 'CHOICE')
+          .map((r) => code(r.rule) + (r.effect === 'ALTERNATIVE' ? ' 或其他條件' : '')),
       ),
     ];
   }

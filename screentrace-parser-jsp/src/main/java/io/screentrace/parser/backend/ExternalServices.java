@@ -553,9 +553,60 @@ final class ExternalServices {
     } else if (!shared && !own.json.isEmpty() && !method.equals("GET")) {
       operation.request = merge(operation.request, built(facts, true));
       operation.requestBasis = "程式組出的 JSON";
+    } else if (!method.equals("GET")
+        && !entries(effect.facts().getOrDefault("bodyMap", shared ? null : own.bodyMap), facts)
+            .isEmpty()) {
+      boolean form =
+          text(effect.text("contentType")).contains("form") || !operation.request.isEmpty();
+      var fields =
+          entries(effect.facts().getOrDefault("bodyMap", shared ? null : own.bodyMap), facts);
+      if (form) fields.forEach(f -> f.place = "form");
+      operation.request = merge(operation.request, fields);
+      operation.requestBasis = form ? "表單參數" : "程式放進 Map 的內容";
+      if (operation.contentType.isEmpty() && !form) operation.contentType = "application/json";
+    } else if (!method.equals("GET") && !form(effect).isEmpty()) {
+      operation.request = merge(operation.request, form(effect));
+      operation.requestBasis = "程式組出的表單內容";
+      if (operation.contentType.isEmpty())
+        operation.contentType = "application/x-www-form-urlencoded";
     } else typeFields(operation, effect, own, true);
     finish(operation, effect, facts, shared);
     return operation;
+  }
+
+  /** {@code "to=" + receiver + "&message=" + text}, written as the request's body. */
+  private static List<MessageField> form(Effect effect) {
+    for (var body : effect.text("body"))
+      if (body.render().matches("(?s)[\\w.\\[\\]-]+=[^<>{]*"))
+        return pairs(body, body.render(), "form");
+    return List.of();
+  }
+
+  /** The entries of a map the request sends, with the maps put into it. */
+  private static List<MessageField> entries(String map, List<Facts> facts) {
+    if (map == null) return List.of();
+    for (var item : facts) {
+      var fields = entries(map, item, new java.util.HashSet<>());
+      if (!fields.isEmpty()) return fields;
+    }
+    return List.of();
+  }
+
+  private static List<MessageField> entries(String map, Facts facts, Set<String> open) {
+    if (!open.add(map)) return List.of();
+    List<MessageField> result = new ArrayList<>();
+    for (var part : facts.mapped) {
+      if (!map.equals(part.owner())) continue;
+      var field = new MessageField(part.named().name(), part.named().type(), part.named().source());
+      var children = part.variable() == null ? null : entries(part.variable(), facts, open);
+      if (children != null && !children.isEmpty()) {
+        field.type = "object";
+        field.children.addAll(children);
+      } else value(field, part.named().value());
+      result.add(field);
+    }
+    open.remove(map);
+    return MessageText.distinct(result);
   }
 
   /** The class a request or an answer is turned from or into. */
@@ -600,6 +651,10 @@ final class ExternalServices {
       operation.headers = merge(operation.headers, headers(facts));
       String type = text(effect.text("contentType"));
       if (!type.isEmpty() && type.length() < 100) operation.contentType = type;
+      if (operation.contentType.isEmpty())
+        for (var header : operation.headers)
+          if (header.name.equalsIgnoreCase("Content-Type") && header.value != null)
+            operation.contentType = header.value;
     } else operation.notes.add("同一個方法送出多個請求，標頭與內容無法分辨屬於哪一個");
     for (var address : effect.text("address")) address(operation, address);
     if (operation.addresses.isEmpty()
@@ -684,9 +739,13 @@ final class ExternalServices {
       for (String step : read.name().split("/")) {
         if (step.matches("Envelope|Body")) continue;
         MessageField next = null;
-        for (var child : at.children) if (child.name.equals(step)) next = child;
+        boolean attribute = step.startsWith("@");
+        String name = attribute ? step.substring(1) : step;
+        for (var child : at.children)
+          if (child.name.equals(name) && child.attribute == attribute) next = child;
         if (next == null) {
-          next = new MessageField(step, "", read.source());
+          next = new MessageField(name, "", read.source());
+          next.attribute = attribute;
           at.children.add(next);
         }
         at = next;
@@ -769,16 +828,19 @@ final class ExternalServices {
   }
 
   private static List<MessageField> query(TextValue address) {
-    List<MessageField> result = new ArrayList<>();
     String text = address.render();
     int from = text.indexOf('?');
-    if (from < 0) return result;
-    for (String pair : text.substring(from + 1).split("&")) {
+    return from < 0 ? List.of() : pairs(address, text.substring(from + 1), "query");
+  }
+
+  private static List<MessageField> pairs(TextValue address, String text, String place) {
+    List<MessageField> result = new ArrayList<>();
+    for (String pair : text.split("&")) {
       int equals = pair.indexOf('=');
       String name = equals < 0 ? pair : pair.substring(0, equals);
       if (!name.matches("[\\w.\\[\\]-]+") || name.equalsIgnoreCase("wsdl")) continue;
       var field = new MessageField(name, "", address.source());
-      field.place = "query";
+      field.place = place;
       String value = equals < 0 ? "" : pair.substring(equals + 1);
       if (value.indexOf(TextValue.OPEN) >= 0)
         field.expression = address.fill(value).replaceAll("^\\{(.*)}$", "$1");

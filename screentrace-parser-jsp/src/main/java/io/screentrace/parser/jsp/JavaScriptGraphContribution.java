@@ -150,7 +150,7 @@ public final class JavaScriptGraphContribution {
           Map<String, Object> unit = new TreeMap<>();
           unit.put("file", script.file());
           unit.put("line", script.line());
-          unit.put("code", script.code());
+          unit.put("code", ScriptSources.contextPath(script.code()));
           unit.put("module", script.module());
           unit.put("screenId", screen);
           unit.put("ownerFile", script.ownerFile());

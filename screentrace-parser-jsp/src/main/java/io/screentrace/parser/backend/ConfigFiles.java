@@ -59,10 +59,15 @@ final class ConfigFiles {
     return result;
   }
 
-  /** Files under a test folder describe tests, not the running application. */
+  /**
+   * Files under a test folder describe tests, not the running application. Projects name these
+   * folders freely: {@code src/test}, {@code src/runtime-test}, {@code src/integrationTest}, {@code
+   * src/it}.
+   */
   static boolean testSource(String relative) {
-    return relative.matches("(?:.*/)?src/(?:test|it|testFixtures)/.*")
-        || relative.startsWith("test/");
+    return relative.matches("(?:.*/)?src/(?:it|e2e|(?i:[\\w.-]*test[\\w.-]*))/.*")
+        || relative.matches("(?:tests?|it|e2e)/.*")
+        || relative.matches("(?:.*/)?src/(?!main/)(?i:[\\w.-]*(?:integration|e2e)[\\w.-]*)/.*");
   }
 
   private void flatten(String prefix, Object value, String file, String text) {

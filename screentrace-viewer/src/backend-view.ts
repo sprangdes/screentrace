@@ -274,6 +274,12 @@ export const serviceDetail = (
   return inner;
 };
 
+const accessNotes: Record<AccessRule['effect'], string> = {
+  REQUIRED: '',
+  ALTERNATIVE: '符合其中一項就可以，不一定要有角色',
+  CHOICE: '只影響處理方式，不是限制',
+  UNKNOWN: '看不出這個角色判斷的作用',
+};
 /** Who may use the API, by the project's own rules (ADR 0202). */
 export const accessSection = (rules: AccessRule[]) => {
   const box = card('角色與權限');
@@ -282,6 +288,8 @@ export const accessSection = (rules: AccessRule[]) => {
     const line = element('div', undefined, 'state-writer');
     line.append(
       element('code', rule.rule),
+      ...rule.or.flatMap((other) => [element('span', '或', 'muted'), element('code', other)]),
+      ...(accessNotes[rule.effect] ? [element('span', accessNotes[rule.effect], 'muted')] : []),
       element(
         'span',
         rule.basis === 'URL'

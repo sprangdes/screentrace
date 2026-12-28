@@ -149,7 +149,10 @@ function forbiddenFragment(value: string): boolean {
       .slice(ast.end)
       .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n\r]*/g, '')
       .trim();
-    if (tail) return true;
+    // `not empty rows`, `status eq 'A'`: not JavaScript, but still one condition. A second line or
+    // a semicolon starts another statement.
+    if (tail && /[;\r\n]/.test(expression.slice(ast.end))) return true;
+    if (tail) throw new SyntaxError('not a JavaScript expression');
     const pending: unknown[] = [ast];
     while (pending.length) {
       const item = pending.pop();
@@ -169,7 +172,7 @@ function forbiddenFragment(value: string): boolean {
     /* Non-JS template guards retain their literal data, with lexical redaction as a fallback. */
   }
   if (
-    /^(?:return|throw|var|let|const|class|import|export|for|while|switch|try|do|debugger)\b/.test(
+    /^(?:if|return|throw|var|let|const|class|import|export|for|while|switch|try|do|debugger)\b/.test(
       expression.trim(),
     )
   )

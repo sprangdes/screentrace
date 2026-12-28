@@ -47,6 +47,9 @@ final class SqlText {
     final Map<Integer, String> parameterNames = new LinkedHashMap<>();
 
     /** Literals written to a column, or compared with it by {@code =}. */
+    /** Parameters a column must equal, or be one of, for the row to match. */
+    final java.util.Set<Integer> equal = new java.util.TreeSet<>();
+
     final Map<Column, String> literals = new LinkedHashMap<>();
 
     /** Names the select list gives its results: result name to column. */
@@ -925,6 +928,14 @@ final class SqlText {
     return true;
   }
 
+  /** {@code = ?} or one of {@code IN (?, ?)}. */
+  private boolean equal(int i) {
+    if (at(i - 1).symbol("=")) return true;
+    int j = i - 1;
+    while (j > 0 && (at(j).symbol(",") || at(j).kind() == Kind.PARAMETER)) j--;
+    return j > 1 && at(j).symbol("(") && at(j - 1).is("IN") && !at(j - 2).is("NOT");
+  }
+
   private void expression(int from, int to, Scope scope, String role) {
     Column previous = null; // the column on the left of the operator being read
     boolean between = false;
@@ -948,6 +959,8 @@ final class SqlText {
       if (token.kind() == Kind.PARAMETER || token.kind() == Kind.HOLE) {
         if (previous != null && parameterAt.containsKey(i))
           out.parameters.putIfAbsent(parameterAt.get(i), previous);
+        if (previous != null && parameterAt.containsKey(i) && equal(i))
+          out.equal.add(parameterAt.get(i));
         if (token.kind() == Kind.HOLE && !value(i)) out.dynamic = true;
         operand = token.kind() == Kind.PARAMETER;
         continue;

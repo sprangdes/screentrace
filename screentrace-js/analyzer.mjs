@@ -1857,6 +1857,33 @@ export function analyze(request) {
               }),
       });
     }
+    // `window.contextPath = '…'` at the top of a script declares a global as `var` does.
+    if (!unit.module)
+      for (const statement of parsed.ast.body) {
+        const set = statement.type === 'ExpressionStatement' ? statement.expression : null;
+        if (
+          set?.type !== 'AssignmentExpression' ||
+          set.operator !== '=' ||
+          set.left.type !== 'MemberExpression' ||
+          set.left.computed ||
+          set.left.object.name !== 'window' ||
+          ['location', 'onload', 'name', 'status'].includes(set.left.property.name)
+        )
+          continue;
+        const map = globalValues.get(unit.screenId),
+          name = 'global:' + set.left.property.name;
+        if (!map.has(name)) map.set(name, []);
+        map.get(name).push({
+          resolve: (seen) =>
+            resolveValue(set.right, {
+              env: rootEnv,
+              code,
+              elValues: unit.elValues ?? {},
+              globals: valueGlobals,
+              seen,
+            }),
+        });
+      }
     runners.push(() => {
       // Counted per source file and screen, not per unit: two inline scripts of one JSP with the
       // same effect get different IDs instead of overwriting each other (RV-506). A shared script

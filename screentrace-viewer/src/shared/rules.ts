@@ -15,7 +15,13 @@ export interface ServerCheck {
 /** Who may use an API: from the URL rules, an annotation, or a role check in the code. */
 export interface AccessRule {
   basis: 'URL' | 'METHOD' | 'CODE';
+  /**
+   * What a role test in the code decides (ADR 0206): the role is needed, it is one way in beside
+   * the conditions in `or`, or it only changes what is done.
+   */
+  effect: 'REQUIRED' | 'ALTERNATIVE' | 'CHOICE' | 'UNKNOWN';
   rule: string;
+  or: string[];
   path?: string;
   in?: string;
   source?: Source;
@@ -68,7 +74,11 @@ export const accessRules = (node: Node): AccessRule[] =>
     )
     .map((r) => ({
       basis: r.basis as AccessRule['basis'],
+      effect: ['ALTERNATIVE', 'CHOICE', 'UNKNOWN'].includes(r.effect as string)
+        ? (r.effect as AccessRule['effect'])
+        : 'REQUIRED',
       rule: r.rule as string,
+      or: Array.isArray(r.or) ? r.or.filter((o) => typeof o === 'string') : [],
       path: optional(r.path),
       in: optional(r.in),
       source: place(r.source),

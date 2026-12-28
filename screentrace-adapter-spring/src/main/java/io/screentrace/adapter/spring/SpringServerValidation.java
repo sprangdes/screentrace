@@ -55,6 +55,11 @@ final class SpringServerValidation {
   private ApplicationGraph graph;
   private List<AnalysisEvidence> activationProof = List.of();
 
+  /** The validation groups the parameter in hand is checked in; null when they cannot be read. */
+  private Set<String> activeGroups = Set.of();
+
+  private Map<String, Set<String>> groupParents;
+
   static ApplicationGraph enrich(ApplicationGraph graph, ProjectInventory inventory) {
     return new SpringServerValidation().apply(graph, inventory);
   }
@@ -211,7 +216,10 @@ final class SpringServerValidation {
   private void process(GraphNode endpoint, Type owner, MethodDeclaration method) {
     for (var parameter : method.getParameters()) {
       activationProof = List.of();
+      activeGroups = Set.of();
       if (activated(parameter, owner.unit())) {
+        activeGroups = activeGroups(parameter, owner.unit());
+        boolean known = activeGroups != null;
         activationProof =
             parameter.getAnnotations().stream()
                 .filter(
@@ -227,9 +235,7 @@ final class SpringServerValidation {
                         new AnalysisEvidence(
                             source(owner.file(), a),
                             "SpringServerValidation",
-                            a.isSingleMemberAnnotationExpr() || a.isNormalAnnotationExpr()
-                                ? ResolutionStatus.UNRESOLVED
-                                : ResolutionStatus.CONFIRMED,
+                            known ? ResolutionStatus.CONFIRMED : ResolutionStatus.UNRESOLVED,
                             "Bean Validation 啟用：" + a))
                 .toList();
         var candidates = resolve(parameter.getTypeAsString(), owner.unit());
@@ -242,9 +248,11 @@ final class SpringServerValidation {
       }
       if (activated(
               owner.node() instanceof ClassOrInterfaceDeclaration c ? c : method, owner.unit())
-          || activated(method, owner.unit()))
+          || activated(method, owner.unit())) {
+        activeGroups = Set.of();
         for (var a : parameter.getAnnotations())
           constraint(endpoint, owner, parameter.getNameAsString(), a);
+      }
       for (var binder : ((ClassOrInterfaceDeclaration) owner.node()).getMethods())
         if (binder.getAnnotations().stream()
             .anyMatch(
@@ -314,6 +322,13 @@ final class SpringServerValidation {
             "jakarta.validation.constraints." + name,
             // Bean Validation 1.x projects take these from Hibernate Validator.
             "org.hibernate.validator.constraints." + name)) return;
+    // A check that belongs to groups runs only when this handler checks one of them.
+    Set<String> own = groups(a, "groups", type.unit());
+    var status =
+        own == null || activeGroups == null
+            ? ResolutionStatus.UNRESOLVED
+            : ResolutionStatus.CONFIRMED;
+    if (status == ResolutionStatus.CONFIRMED && !runs(own)) return;
     Map<String, String> parameters = new TreeMap<>();
     if (a.isSingleMemberAnnotationExpr())
       parameters.put("value", literal(a.asSingleMemberAnnotationExpr().getMemberValue()));
@@ -358,15 +373,76 @@ final class SpringServerValidation {
         parameters,
         List.of(
             new AnalysisEvidence(
-                source(type.file(), a),
-                "SpringServerValidation",
-                parameters.containsKey("groups")
-                    ? ResolutionStatus.UNRESOLVED
-                    : ResolutionStatus.CONFIRMED,
-                "Bean Validation：" + a)),
-        parameters.containsKey("groups")
-            ? ResolutionStatus.UNRESOLVED
-            : ResolutionStatus.CONFIRMED);
+                source(type.file(), a), "SpringServerValidation", status, "Bean Validation：" + a)),
+        status);
+  }
+
+  /** The groups {@code @Validated} names, none for {@code @Valid}. */
+  private Set<String> activeGroups(Parameter parameter, CompilationUnit unit) {
+    for (var a : parameter.getAnnotations())
+      if (annotation(a, unit, "org.springframework.validation.annotation.Validated"))
+        return groups(a, "value", unit);
+    return Set.of();
+  }
+
+  /** The classes an annotation's member lists, or null when one is not written as a class. */
+  private Set<String> groups(AnnotationExpr a, String member, CompilationUnit unit) {
+    Expression value = null;
+    if (a.isSingleMemberAnnotationExpr() && member.equals("value"))
+      value = a.asSingleMemberAnnotationExpr().getMemberValue();
+    else if (a.isNormalAnnotationExpr())
+      for (var pair : a.asNormalAnnotationExpr().getPairs())
+        if (pair.getNameAsString().equals(member)) value = pair.getValue();
+    if (value == null) return Set.of();
+    Set<String> result = new TreeSet<>();
+    for (var item :
+        value.isArrayInitializerExpr()
+            ? value.asArrayInitializerExpr().getValues()
+            : List.of(value)) {
+      if (!(item instanceof ClassExpr group)) return null;
+      result.add(simple(group.getTypeAsString()));
+    }
+    return result;
+  }
+
+  /**
+   * Whether a check in these groups runs: a group also runs the checks of the groups it extends.
+   */
+  private boolean runs(Set<String> own) {
+    Set<String> active = new TreeSet<>();
+    var pending = new ArrayDeque<>(activeGroups.isEmpty() ? Set.of("Default") : activeGroups);
+    while (!pending.isEmpty()) {
+      String name = pending.pop();
+      if (active.add(name)) pending.addAll(groupParents().getOrDefault(name, Set.of()));
+    }
+    return own.isEmpty() ? active.contains("Default") : own.stream().anyMatch(active::contains);
+  }
+
+  /** The groups each group interface extends or lists in its {@code @GroupSequence}. */
+  private Map<String, Set<String>> groupParents() {
+    if (groupParents == null) {
+      groupParents = new TreeMap<>();
+      for (var list : types.values())
+        for (var type : list)
+          if (type.node() instanceof ClassOrInterfaceDeclaration c && c.isInterface()) {
+            Set<String> parents = new TreeSet<>();
+            c.getExtendedTypes().forEach(t -> parents.add(simple(t.getNameAsString())));
+            c.getAnnotationByName("GroupSequence")
+                .ifPresent(
+                    a ->
+                        a.findAll(ClassExpr.class)
+                            .forEach(g -> parents.add(simple(g.getTypeAsString()))));
+            if (!parents.isEmpty())
+              groupParents
+                  .computeIfAbsent(c.getNameAsString(), k -> new TreeSet<>())
+                  .addAll(parents);
+          }
+    }
+    return groupParents;
+  }
+
+  private static String simple(String type) {
+    return type.substring(type.lastIndexOf('.') + 1);
   }
 
   private static String literal(Expression expression) {

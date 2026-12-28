@@ -164,7 +164,7 @@ public final class UrlGraphContribution {
         method = "GET";
       }
       String originalRequest = raw;
-      if (b.type() != BehaviorType.CALL_API) raw = templatePath(raw);
+      if (b.type() != BehaviorType.CALL_API) raw = templatePath(ScriptSources.contextPath(raw));
       boolean nativeContext =
           b.type() != BehaviorType.CALL_API
               && raw != null

@@ -696,5 +696,11 @@
 - WP203：每個項目只寫一次，改用短代號與短檔名，章節重排。見 [ADR 0203](adr/0203-review-md-blocks.md)。
 - WP204：沒有個別標記的項目寫出沿用的決定。見 [ADR 0204](adr/0204-components-follow-their-screen.md)。
 - WP205：「交付 md」改為依功能分檔的 ZIP。見 [ADR 0205](adr/0205-delivery-folder.md)。
-- 測試：`screentrace-cli/src/test/backend-resources.test.mjs` 以兩個自製範例（Spring、Struts）從分析到 md 驗證。
-- 未完成：尚未以實際專案驗證；模擬伺服器不在範圍內。
+- 測試：`screentrace-cli/src/test/backend-resources.test.mjs` 以自製範例從分析到 md 驗證。
+- 未完成：模擬伺服器不在範圍內。
+
+## R123 實際專案的回饋
+
+- WP206：角色判斷分四種作用、狀態列出可能值與原狀態、排除測試程式、同一支 API 只出現一次、檢核依群組掛到 API、補充訊息格式。見 [ADR 0206](adr/0206-facts-that-misled-readers.md)。
+- 測試：第三個自製範例 `spring-rentals`，刻意不設定 context path。
+- 未完成：修正後尚未再以實際專案驗證。

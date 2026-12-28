@@ -76,6 +76,7 @@ Controller、回傳 view、表單綁定與伺服器端檢核以 JavaParser 靜�
 | [0200](0200-complete-call-chains.md) | R121 後端呼叫鏈追繼承欄位、區域物件與 static 呼叫，追不到的標未解析 | 有效 |
 | [0201](0201-state-writes-and-calculations.md) | R121 以 SQL、常數寫入的狀態變化，以及計算的位置與輸入 | 有效 |
 | [0202](0202-checks-and-access-rules.md) | R121 檢核的限制值與訊息、伺服器端檢核、角色權限與欄位必填 | 有效 |
+| [0206](0206-facts-that-misled-readers.md) | R123 角色判斷的作用、狀態的可能值與原狀態、排除測試程式、同一支 API 只出現一次、檢核群組 | 有效 |
 
 ## 外部服務與資料庫
 
