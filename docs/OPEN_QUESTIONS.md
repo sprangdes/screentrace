@@ -569,3 +569,11 @@
 - 影響範圍：`screentrace-js/page-plan.mjs`、viewer 的 `page-plan.ts`、`plan-host.ts`。
 - 狀態：已決定（2026-12-23）；需求方採方案 A。
 - 決定：報表以資料重現看得懂的頁面腳本效果，是 ScreenTrace 的正式做法。界線不變：不執行目標專案的程式；看不懂的部分維持「靜態分析無法確定」。已由 R118 實作（[ADR 0192](adr/0192-page-plans.md)）。
+
+## OQ-060 — 交付的 md 是否附上 SQL 全文
+
+- 情境：Schema 頁顯示每一處 SQL 的全文；OQ-007 禁止在 md 放完整敘述式，因此 md 只列操作、欄位、條件欄位與來源行號（[ADR 0199](adr/0199-database-schema.md)）。
+- 可選方案：A. 維持目前做法，AI 需要 SQL 時依行號讀原始碼；B. 在 `database.md` 附上 SQL 全文，改寫查詢時不必讀原始碼，但檔案變大，也放寬 OQ-007。
+- 影響範圍：`shared/md-body.ts`、`REVIEW_MD_CONTRACT`。
+- 狀態：待決定；先採方案 A。
+- 建議：先用 A，以第一個實際專案試做一個功能，AI 若常因缺少 SQL 回頭讀原始碼再改 B。

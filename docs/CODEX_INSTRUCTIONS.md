@@ -370,7 +370,7 @@ migration_target:
 ```
 
 4. **規則**
-   - 單一檔案,不得拆分。
+   - 進度檔與「下載單一 md」為單一檔案;交付給 AI 的 md 依功能拆成資料夾(需求方 2026-12-28 決定,ADR 0205,取代原「單一檔案,不得拆分」)。正文章節與格式以 [REVIEW_MD_CONTRACT](REVIEW_MD_CONTRACT.md) 的 R122 為準。
    - 決定性:同輸入同輸出(C3),表格列依明確鍵排序。
    - OQ-007 允許經跳脫的專案衍生資料：畫面與按鈕標籤、路由與 URL 樣板、guard 運算式原文、UNRESOLVED 目標運算式原文、UNRESOLVED 綁定選擇器原文、檢核規則欄位與訊息。
    - 禁止完整程式／模板檔案、函式本體、完整敘述式、原始 HTML 片段、base64 圖片及 evidence.detail 自由文字；detail 僅輸出白名單鍵：解析器名稱、框架來源標籤（如 Struts Validator）、設定鍵、候選值、採用值。

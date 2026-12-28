@@ -773,3 +773,15 @@ Spring adapter 的 `SpringBackgroundJobs` 把 `@Scheduled`、`@EventListener`／
 ## R96 背景作業共用化
 
 `BackgroundJobs`（原 Spring adapter 的 `SpringBackgroundJobs`）與 `ScheduleText` 移到 `screentrace-parser-jsp`，Spring 與 Struts 管線都套用；另認得 XML `task:scheduled`、TaskScheduler／ScheduledExecutorService 呼叫、Quartz Job 與 `@Async`（觸發種類 `ASYNC`）。見 [ADR 0171](adr/0171-r96-more-background-jobs.md)。
+
+## R121 外部服務、資料庫與後端規則
+
+`screentrace-parser-jsp` 的 `io.screentrace.parser.backend` 在兩個 adapter 產生圖之後由 `BackendResources.enrich` 套用，只讀原始碼。`TextFlow` 逐句組合字串，`Calls` 找出送往資料庫與其他伺服器的呼叫，`Reach` 反查會走到該處的處理程式與 JSP；`ExternalServices` 與 `DatabaseSchema` 再合併 WSDL、型別、建表檔與對應檔。
+
+Core 新增節點類型 `DATABASE_OBJECT`、`DATA_SOURCE` 與關聯類型 `ACCESSES`；外部服務沿用 `INTEGRATION` 與 `CALLS`。結構化內容以固定鍵順序的 JSON 字串放在 attributes，schema 版本不變。HANDLER 另有 `serverChecks`、`accessRules`、`calculations` 與未解析的呼叫，ENDPOINT 有網址規則的 `accessRules`。帳號、密碼與權杖在 `Secrets` 移除，不進入圖。
+
+viewer 由 `shared/backend.ts`、`shared/rules.ts` 讀取並驗證這些 attributes，`backend-view.ts` 供 API 頁使用，`schema-page.ts` 為 Schema 頁。見 ADR [0198](adr/0198-external-services.md)～[0202](adr/0202-checks-and-access-rules.md)。
+
+## R122 md 正文與交付資料夾
+
+`shared/md-body.ts` 把每個項目寫成一個區塊並管理短代號與來源檔名；`shared/review-md.ts` 組成單一 md 並負責附錄 A 與匯入；`shared/delivery.ts` 以同一組區塊組成交付資料夾，跨檔的代號自動加連結；`shared/zip.ts` 寫出不壓縮的 ZIP。見 ADR [0203](adr/0203-review-md-blocks.md)～[0205](adr/0205-delivery-folder.md)。

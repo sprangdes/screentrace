@@ -160,7 +160,7 @@ final class ReportBrowser {
       try {
         if (launcher.launch(command(choice, file, mac))) {
           if (!choice.kind().autosave())
-            log.accept("這個瀏覽器（" + choice.label() + "）不支援自動存檔，請用『下載 md』保存。");
+            log.accept("這個瀏覽器（" + choice.label() + "）不支援自動存檔，請用『下載單一 md』保存。");
           return;
         }
       } catch (IOException ignored) {
@@ -170,7 +170,7 @@ final class ReportBrowser {
     }
     try {
       if (system.browse(file.toUri())) {
-        log.accept("已用系統預設瀏覽器開啟；若它不是 Chrome／Edge，這個瀏覽器不支援自動存檔，請用『下載 md』保存。");
+        log.accept("已用系統預設瀏覽器開啟；若它不是 Chrome／Edge，這個瀏覽器不支援自動存檔，請用『下載單一 md』保存。");
         return;
       }
     } catch (IOException ignored) {

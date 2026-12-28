@@ -73,6 +73,16 @@ Controller、回傳 view、表單綁定與伺服器端檢核以 JavaParser 靜�
 | [0172](0172-r97-text-states-and-deeper-writes.md) | R97 狀態欄位的字串／數字寫入也列為狀態；狀態寫入追到 8 層 | 有效 |
 | [0176](0176-r101-dispatched-steps-and-transitions.md) | R101 私有方法由狀態 switch 分派時以呼叫端推論原狀態；狀態詳情列出狀態轉換 | 有效 |
 | [0160](0160-r82-state-changes.md) | R82 沿後端呼叫鏈記錄列舉狀態寫入（`stateChanges`）、前端一致時並列中文，API 頁「資料狀態」與 md §13（OQ-056） | 部分被取代（[0169](0169-r94-prior-state.md) 加入原狀態、[0170](0170-r95-every-frontend-word.md) 列出所有寫法） |
+| [0200](0200-complete-call-chains.md) | R121 後端呼叫鏈追繼承欄位、區域物件與 static 呼叫，追不到的標未解析 | 有效 |
+| [0201](0201-state-writes-and-calculations.md) | R121 以 SQL、常數寫入的狀態變化，以及計算的位置與輸入 | 有效 |
+| [0202](0202-checks-and-access-rules.md) | R121 檢核的限制值與訊息、伺服器端檢核、角色權限與欄位必填 | 有效 |
+
+## 外部服務與資料庫
+
+| ADR | 主題 | 狀態 |
+| --- | --- | --- |
+| [0198](0198-external-services.md) | R121 外部服務（SOAP、HTTP）的位址與 Request／Response 格式 | 有效 |
+| [0199](0199-database-schema.md) | R121 由 SQL、建表檔與對應檔推導資料表，報表新增 Schema 頁 | 有效 |
 
 ## JSP／標記與 URL
 
@@ -232,6 +242,9 @@ JSP、JSPF、tag file、Tiles 與有限的 Thymeleaf 以 `MarkupTag` 等 parser 
 | [0155](0155-r77-notes-fields-api-decisions-and-save-reminder.md) | R77 標注備註、欄位與 API 標注、進度保存提醒（md v4） | 有效 |
 | [0156](0156-r78-features-backend-calls-and-system-md.md) | R78 功能分組與心智圖、後端呼叫鏈、md 系統分析章節（md v5、migration_target 設定） | 有效 |
 | [0157](0157-r79-display-fields-and-preview-trust.md) | R79 顯示欄位（DISPLAY_FIELD）與預覽可信度標示 | 有效 |
+| [0203](0203-review-md-blocks.md) | R122 審查 md 每個項目只寫一次、短代號與短檔名、章節重排 | 有效 |
+| [0204](0204-components-follow-their-screen.md) | R122 沒有個別標記的項目在 md 寫出沿用的決定 | 有效 |
+| [0205](0205-delivery-folder.md) | R122 交付 md 拆成資料夾並以 ZIP 下載（取代單一檔案規定） | 有效 |
 
 ## 元件庫
 

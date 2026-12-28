@@ -242,7 +242,7 @@ Do not implement these before the core Struts analysis pipeline is stable:
 - production-grade visual editor
 - AI-generated application graph as the primary discovery mechanism
 - runtime browser crawling as the only analysis mechanism
-- database schema reverse engineering
+- database schema reverse engineering (done since R121 from source only, see [ADR 0199](docs/adr/0199-database-schema.md))
 - full JavaScript execution
 
 ---

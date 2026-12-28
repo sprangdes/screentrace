@@ -11,6 +11,7 @@ import {
   columnType,
   databaseObjects,
   DatabaseObject,
+  TableUsage,
   dataSources,
   externalServices,
   ExternalService,
@@ -388,6 +389,17 @@ export class MdBody {
   }
   screenTag(id: string) {
     return `[${this.screenDecision(id)}]${screenInherited(this.graph, this.state, id) ? '(隨功能)' : ''}`;
+  }
+  /** A feature without a mark of its own is as decided as its screens are. */
+  featureTag(feature: Feature): string {
+    const own = featureDecision(this.state, feature.key);
+    if (own !== 'UNDECIDED' || !feature.screens.length) return own;
+    const decisions = feature.screens.map((id) => this.screenDecision(id)),
+      open = decisions.filter((d) => d === 'UNDECIDED').length;
+    if (open === decisions.length) return own;
+    if (open) return `UNDECIDED,${open} 個畫面未決定`;
+    const [first, second] = [...new Set(decisions)];
+    return second ? '依各畫面,有保留也有移除' : `依畫面 ${first}`;
   }
   /** A component without a mark of its own follows its screen, as the report shows it (ADR 0204). */
   private componentTag(screen: string, id: string) {
@@ -1010,7 +1022,9 @@ export class MdBody {
       contracts = (graph.apiContracts || []).filter((c) => c.endpointId === n.id);
     for (const contract of contracts) {
       const request = (contract.request || {}) as ContractBody,
-        fields = request.fields || [],
+        all = request.fields || [],
+        // The form object itself says nothing once its own fields are listed.
+        fields = all.filter((f) => all.length === 1 || !f.type || f.type !== request.bodyType),
         about = [request.bodyType, request.contentType].filter(Boolean).map((v) => code(v));
       if (fields.length)
         out.push(
@@ -1021,7 +1035,10 @@ export class MdBody {
               .sort((a, b) => order(a.location || '', b.location || '') || order(a.name, b.name))
               .map((f) => [
                 code(f.name, f.source),
-                code(f.location),
+                // Spring's request parameters come from the address or from a posted form alike.
+                f.location === 'QUERY' && !/^GET\b/.test(this.endpointLabel(n))
+                  ? '網址或表單'
+                  : code(f.location),
                 code(f.type, f.source),
                 f.required ? '是' : '否',
                 joined(rules.filter((r) => r.fields.includes(f.name)).map((r) => this.ref(r.id))),
@@ -1110,7 +1127,15 @@ export class MdBody {
     const out: string[] = [],
       calls = backendCalls(handler)
         .slice()
-        .sort((a, b) => a.depth - b.depth || order(a.from, b.from) || order(a.to, b.to));
+        // Calls of one method stand in the order it makes them.
+        .sort(
+          (a, b) =>
+            a.depth - b.depth ||
+            order(a.from, b.from) ||
+            order(a.source?.file || '', b.source?.file || '') ||
+            (a.source?.line || 0) - (b.source?.line || 0) ||
+            order(a.to, b.to),
+        );
     const checks = serverChecks(handler);
     if (checks.length)
       out.push(
@@ -1207,6 +1232,10 @@ export class MdBody {
         : code(s.resolution) + (s.reason ? ` ${code(s.reason)}` : ''),
     ];
   }
+  private readColumns(usage: TableUsage) {
+    if (usage.read.length) return joined(usage.read.map((c) => code(c)));
+    return usage.notes.some((n) => n.includes('SELECT *')) ? '全部(`SELECT *`)' : '';
+  }
   /** Tables and services some code uses, and the calls that could not be followed. */
   private resources(starts: Node[], base?: string): string[] {
     const out: string[] = [],
@@ -1219,6 +1248,7 @@ export class MdBody {
         rows.push([
           this.named(object.node.id),
           joined(usage.access.map((a) => accessLabels[a] || code(a))),
+          this.readColumns(usage),
           joined(usage.written.map((c) => code(c))),
           joined(usage.filtered.map((c) => code(c))),
           code(usage.in),
@@ -1233,7 +1263,11 @@ export class MdBody {
     if (rows.length)
       out.push(
         '資料表:',
-        compact(['資料表', '操作', '寫入欄位', '條件欄位', '在哪裡', '來源', '解析'], rows, 2),
+        compact(
+          ['資料表', '操作', '讀取欄位', '寫入欄位', '條件欄位', '在哪裡', '來源', '解析'],
+          rows,
+          2,
+        ),
       );
     const services: string[][] = [];
     for (const service of this.services)
@@ -1277,7 +1311,7 @@ export class MdBody {
       render: () => {
         const decision = featureDecision(this.state, feature.key);
         return [
-          `### 功能 [${decision}]`,
+          `### 功能 [${this.featureTag(feature)}]`,
           [
             `- 名稱:${code(feature.label)};key:${code(feature.key)}`,
             `- 分組依據:${ruleLabels[feature.rule]} ${code(feature.value)}${feature.sources.length ? ` ${joined(feature.sources.map((s) => this.at(s)))}` : ''}`,
@@ -1750,7 +1784,7 @@ export class MdBody {
           o.usages.map((u) => [
             joined(u.access.map((a) => accessLabels[a] || code(a))),
             code(u.in),
-            joined(u.read.map((c) => code(c))),
+            this.readColumns(u),
             joined(u.written.map((c) => code(c))),
             joined(u.filtered.map((c) => code(c))),
             this.startedBy(u.from.map((f) => f.id)),

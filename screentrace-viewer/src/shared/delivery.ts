@@ -233,7 +233,7 @@ export async function deliveryFiles(
           link(names.get(f.key)!),
           String(f.screens.length),
           String(body.endpoints.filter((n) => body.apiFeature(n)?.key === f.key).length),
-          state.featureDecisions?.[f.key] || 'UNDECIDED',
+          body.featureTag(f),
         ]),
       ),
       '## 5. 角色與權限',

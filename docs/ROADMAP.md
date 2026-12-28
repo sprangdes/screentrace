@@ -680,3 +680,21 @@
 ## R120 要求的其他回應
 
 - WP197：「改看」從送出要求的那一刻開始，離開頁面後仍可選擇。見 [ADR 0197](adr/0197-other-answers-start-from-the-request.md)。
+
+## R121 外部服務、資料庫與後端規則
+
+需求方 2026-12-28 要求：分析 SOAP 等外部服務的 Request／Response、由 SQL 反推資料表，並新增 Schema 頁。
+
+- WP198：外部服務的位址與格式，列於 API 頁「外部服務」。見 [ADR 0198](adr/0198-external-services.md)。
+- WP199：資料庫連線、資料表與欄位，列於 Schema 頁。見 [ADR 0199](adr/0199-database-schema.md)。
+- WP200：後端呼叫鏈追繼承欄位、區域物件與 static 呼叫，追不到的標未解析。見 [ADR 0200](adr/0200-complete-call-chains.md)。
+- WP201：以 SQL 與常數寫入的狀態變化，計算的位置與輸入。見 [ADR 0201](adr/0201-state-writes-and-calculations.md)。
+- WP202：檢核的限制值與訊息、伺服器端檢核、角色權限、欄位必填。見 [ADR 0202](adr/0202-checks-and-access-rules.md)。
+
+## R122 交付給 AI 的 md
+
+- WP203：每個項目只寫一次，改用短代號與短檔名，章節重排。見 [ADR 0203](adr/0203-review-md-blocks.md)。
+- WP204：沒有個別標記的項目寫出沿用的決定。見 [ADR 0204](adr/0204-components-follow-their-screen.md)。
+- WP205：「交付 md」改為依功能分檔的 ZIP。見 [ADR 0205](adr/0205-delivery-folder.md)。
+- 測試：`screentrace-cli/src/test/backend-resources.test.mjs` 以兩個自製範例（Spring、Struts）從分析到 md 驗證。
+- 未完成：尚未以實際專案驗證；模擬伺服器不在範圍內。
